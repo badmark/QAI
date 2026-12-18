@@ -1,7 +1,10 @@
 package com.qpixelai.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -12,8 +15,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -21,9 +29,11 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -33,16 +43,25 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    private static final int COL_BG          = 0xFF0B0E14;
-    private static final int COL_SURFACE     = 0xFF141923;
-    private static final int COL_CARD        = 0xFF1A2130;
-    private static final int COL_BORDER      = 0xFF283247;
+    public static final String EXTRA_LAUNCH_VOICE_ASSIST = "com.qpixelai.app.VOICE_ASSIST";
+    private static final int REQ_AUDIO_PERM = 2001;
+
+    /* Device identity constants (customized per fork: QAI-P11 vs QAI-S25) */
+    private static final String APP_BRAND    = "QAI-P11";
+    private static final String DEVICE_SHORT = "Pixel 11 Pro · Tensor G6";
+    private static final String DEVICE_FULL  = "Pixel 11 Pro (Tensor G6)";
+
+    /* Modern OLED-friendly dark palette */
+    private static final int COL_BG          = 0xFF0A0D12;
+    private static final int COL_SURFACE     = 0xFF111622;
+    private static final int COL_CARD        = 0xFF171E2E;
+    private static final int COL_BORDER      = 0xFF253047;
     private static final int COL_ACCENT      = 0xFF3B82F6;
     private static final int COL_ACCENT_DARK = 0xFF1D4ED8;
     private static final int COL_GREEN       = 0xFF10B981;
     private static final int COL_AMBER       = 0xFFF59E0B;
     private static final int COL_RED         = 0xFFEF4444;
-    private static final int COL_TEXT        = 0xFFF1F5F9;
+    private static final int COL_TEXT        = 0xFFF8FAFC;
     private static final int COL_TEXT_MUTED  = 0xFF94A3B8;
 
     private final Qwen4Runtime runtime = new Qwen4Runtime();
@@ -51,54 +70,110 @@ public class MainActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService imageExecutor = Executors.newSingleThreadExecutor();
 
-    /* Multi-turn conversation token history (Qwen4 chat template) */
     private final List<Integer> conversationTokens = new ArrayList<>();
     private boolean hasSystemPrompt = false;
     private volatile boolean generating = false;
+    private volatile boolean loadingModel = false;
     private volatile boolean downloadingModel = false;
 
-    private TextView statusPill;
-    private Button btnApiToggle;
-    private Button btnImgToggle;
-    private TextView telemetryBar;
-    private LinearLayout setupCard;
-    private LinearLayout apiCard;
-    private LinearLayout imgCard;
-    private TextView imgStatusText;
-    private ProgressBar imgDownloadProgress;
-    private Button btnDlSdxs;
-    private Button btnDlTurbo;
-    private EditText imgPromptInput;
-    private Button btnGenImg;
-    private EditText apiPortInput;
-    private EditText apiKeyInput;
-    private Button btnStartStopApi;
-    private TextView apiStatusText;
-    private TextView setupStorageText;
-    private Button btnGrantStorage;
-    private TextView setupPackText;
-    private ProgressBar loadSpinner;
-    private Button btnLoadQwen4;
+    /* Voice: TTS + STT */
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private boolean ttsAutoSpeak = true;
+    private SpeechRecognizer speechRecognizer;
+    private boolean listening = false;
+    private boolean pendingVoiceAssist = false;
 
+    /* Main UI views */
+    private TextView statusDot;
+    private Button btnTtsToggle;
     private ScrollView chatScroll;
     private LinearLayout chatContainer;
+    private LinearLayout emptyHero;
+    private TextView heroStatus;
+    private ProgressBar heroProgress;
+    private Button btnHeroAction;
     private EditText promptInput;
+    private Button btnMic;
     private Button btnSend;
+
+    /* Saved API config */
+    private int savedApiPort = 8080;
+    private String savedApiKey = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        apiServer = new OpenAiServer(getApplicationContext(), runtime, imageRuntime, "Pixel 11 Pro (Tensor G6)");
+        apiServer = new OpenAiServer(getApplicationContext(), runtime, imageRuntime, DEVICE_FULL);
 
         Window w = getWindow();
         w.setStatusBarColor(COL_BG);
         w.setNavigationBarColor(COL_BG);
 
+        initTts();
+        buildUi();
+        refreshModelUi();
+        handleAssistIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAssistIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshModelUi();
+    }
+
+    private void handleAssistIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        boolean isAssist = intent.getBooleanExtra(EXTRA_LAUNCH_VOICE_ASSIST, false)
+                || Intent.ACTION_ASSIST.equals(action)
+                || Intent.ACTION_VOICE_COMMAND.equals(action);
+        if (isAssist) {
+            ttsAutoSpeak = true;
+            updateTtsButton();
+            if (!runtime.isReady() && !loadingModel && hasAllFilesAccess()
+                    && Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR).ready) {
+                startQwen4Engine();
+            }
+            promptInput.postDelayed(this::startListening, 350);
+        }
+    }
+
+    private void initTts() {
+        tts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                tts.setLanguage(Locale.US);
+                tts.setSpeechRate(1.05f);
+                ttsReady = true;
+            }
+        });
+    }
+
+    private void speakText(String text) {
+        if (!ttsAutoSpeak || !ttsReady || tts == null || text == null || text.trim().isEmpty()) return;
+        String clean = text.replaceAll("[*`#_~]", " ").trim();
+        if (clean.length() > 1500) clean = clean.substring(0, 1500);
+        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "qai_reply");
+    }
+
+    private void stopSpeaking() {
+        if (tts != null && ttsReady) tts.stop();
+    }
+
+    /* ==================== CLEAN MODERN UI ==================== */
+
+    private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(COL_BG);
 
-        /* Respect Pixel 11 Pro camera cutout, status bar, nav bar, and IME keyboard */
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets sys = insets.getInsets(
@@ -108,430 +183,325 @@ public class MainActivity extends Activity {
             return insets;
         });
 
-        /* ==================== TOP HEADER ==================== */
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setBackgroundColor(COL_SURFACE);
-        header.setPadding(dp(16), dp(12), dp(16), dp(12));
+        /* Minimalist Top App Bar */
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(COL_BG);
+        topBar.setPadding(dp(12), dp(10), dp(12), dp(10));
 
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
+        Button btnMenu = makeIconBtn("☰", COL_TEXT);
+        btnMenu.setOnClickListener(this::showMainMenu);
+        topBar.addView(btnMenu);
+
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.VERTICAL);
+        titleWrap.setPadding(dp(10), 0, dp(8), 0);
 
         TextView title = new TextView(this);
-        title.setText("QAI-P11");
+        title.setText(APP_BRAND);
         title.setTextColor(COL_TEXT);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        titleCol.addView(title);
+        titleWrap.addView(title);
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Qwen4-35B-A3B · Pixel 11 Pro");
-        subtitle.setTextColor(COL_TEXT_MUTED);
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        titleCol.addView(subtitle);
+        statusDot = new TextView(this);
+        statusDot.setText("● Tap to load Qwen4-35B");
+        statusDot.setTextColor(COL_AMBER);
+        statusDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        statusDot.setOnClickListener(v -> showModelSetupDialog());
+        titleWrap.addView(statusDot);
 
-        header.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        topBar.addView(titleWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        statusPill = new TextView(this);
-        statusPill.setText("● Setup");
-        statusPill.setTextColor(COL_AMBER);
-        statusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        statusPill.setTypeface(Typeface.DEFAULT_BOLD);
-        statusPill.setPadding(dp(10), dp(5), dp(10), dp(5));
-        statusPill.setBackground(roundedBox(0xFF262218, COL_AMBER, dp(16)));
-        statusPill.setOnClickListener(v -> toggleSetupCard());
-        header.addView(statusPill);
-
-        Button btnNew = makePillButton("New", COL_CARD, COL_TEXT, dp(12));
-        LinearLayout.LayoutParams newLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        newLp.leftMargin = dp(6);
-        btnNew.setOnClickListener(v -> resetConversation());
-        header.addView(btnNew, newLp);
-
-        btnApiToggle = makePillButton("API", COL_CARD, COL_TEXT, dp(12));
-        LinearLayout.LayoutParams apiLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        apiLp.leftMargin = dp(6);
-        btnApiToggle.setOnClickListener(v -> toggleApiCard());
-        header.addView(btnApiToggle, apiLp);
-
-        btnImgToggle = makePillButton("Img", COL_CARD, COL_TEXT, dp(12));
-        LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        imgLp.leftMargin = dp(6);
-        btnImgToggle.setOnClickListener(v -> toggleImgCard());
-        header.addView(btnImgToggle, imgLp);
-
-        root.addView(header);
-
-        /* ==================== TELEMETRY STRIP ==================== */
-        telemetryBar = new TextView(this);
-        telemetryBar.setText("On-Device Qwen4-35B-A3B · Tap Load below to start");
-        telemetryBar.setTextColor(COL_TEXT_MUTED);
-        telemetryBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        telemetryBar.setBackgroundColor(0xFF10141D);
-        telemetryBar.setPadding(dp(16), dp(7), dp(16), dp(7));
-        root.addView(telemetryBar);
-
-        /* ==================== OPENAI API SERVER CARD ==================== */
-        apiCard = new LinearLayout(this);
-        apiCard.setOrientation(LinearLayout.VERTICAL);
-        apiCard.setBackground(roundedBox(COL_CARD, COL_BORDER, dp(16)));
-        apiCard.setPadding(dp(16), dp(14), dp(16), dp(14));
-        apiCard.setVisibility(View.GONE);
-        LinearLayout.LayoutParams apiCardLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        apiCardLp.setMargins(dp(14), dp(10), dp(14), dp(4));
-
-        TextView apiTitle = new TextView(this);
-        apiTitle.setText("OpenAI-Compatible API Endpoint");
-        apiTitle.setTextColor(COL_TEXT);
-        apiTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
-        apiTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        apiCard.addView(apiTitle);
-
-        apiStatusText = new TextView(this);
-        apiStatusText.setText("Server stopped · Leave API key blank for open access");
-        apiStatusText.setTextColor(COL_TEXT_MUTED);
-        apiStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        apiStatusText.setPadding(0, dp(4), 0, dp(10));
-        apiStatusText.setTextIsSelectable(true);
-        apiCard.addView(apiStatusText);
-
-        LinearLayout apiFields = new LinearLayout(this);
-        apiFields.setOrientation(LinearLayout.HORIZONTAL);
-
-        apiPortInput = new EditText(this);
-        apiPortInput.setText("8080");
-        apiPortInput.setHint("Port");
-        apiPortInput.setHintTextColor(0xFF64748B);
-        apiPortInput.setTextColor(COL_TEXT);
-        apiPortInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        apiPortInput.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
-        apiPortInput.setPadding(dp(12), dp(8), dp(12), dp(8));
-        LinearLayout.LayoutParams portLp = new LinearLayout.LayoutParams(dp(84), LinearLayout.LayoutParams.WRAP_CONTENT);
-        portLp.rightMargin = dp(8);
-        apiFields.addView(apiPortInput, portLp);
-
-        apiKeyInput = new EditText(this);
-        apiKeyInput.setHint("Optional API key (blank = no auth)");
-        apiKeyInput.setHintTextColor(0xFF64748B);
-        apiKeyInput.setTextColor(COL_TEXT);
-        apiKeyInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        apiKeyInput.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
-        apiKeyInput.setPadding(dp(12), dp(8), dp(12), dp(8));
-        apiFields.addView(apiKeyInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout.LayoutParams fieldsLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        fieldsLp.bottomMargin = dp(10);
-        apiCard.addView(apiFields, fieldsLp);
-
-        btnStartStopApi = makePillButton("Enable OpenAI API Server", COL_ACCENT, Color.WHITE, dp(10));
-        btnStartStopApi.setPadding(dp(14), dp(10), dp(14), dp(10));
-        btnStartStopApi.setOnClickListener(v -> toggleApiServer());
-        apiCard.addView(btnStartStopApi, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        root.addView(apiCard, apiCardLp);
-
-        /* ==================== IMAGE GENERATION CARD ==================== */
-        imgCard = new LinearLayout(this);
-        imgCard.setOrientation(LinearLayout.VERTICAL);
-        imgCard.setBackground(roundedBox(COL_CARD, COL_BORDER, dp(16)));
-        imgCard.setPadding(dp(16), dp(14), dp(16), dp(14));
-        imgCard.setVisibility(View.GONE);
-        LinearLayout.LayoutParams imgCardLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        imgCardLp.setMargins(dp(14), dp(10), dp(14), dp(4));
-
-        TextView imgTitle = new TextView(this);
-        imgTitle.setText("On-Device Image Generation (CPU)");
-        imgTitle.setTextColor(COL_TEXT);
-        imgTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
-        imgTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        imgCard.addView(imgTitle);
-
-        imgStatusText = new TextView(this);
-        imgStatusText.setText("Checking installed diffusion models...");
-        imgStatusText.setTextColor(COL_TEXT_MUTED);
-        imgStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        imgStatusText.setPadding(0, dp(4), 0, dp(8));
-        imgCard.addView(imgStatusText);
-
-        imgDownloadProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        imgDownloadProgress.setMax(100);
-        imgDownloadProgress.setVisibility(View.GONE);
-        LinearLayout.LayoutParams dlProgLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
-        dlProgLp.bottomMargin = dp(8);
-        imgCard.addView(imgDownloadProgress, dlProgLp);
-
-        LinearLayout dlRow = new LinearLayout(this);
-        dlRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnDlSdxs = makePillButton("SDXS-512 (683MB·1-step)", COL_ACCENT_DARK, Color.WHITE, dp(10));
-        btnDlSdxs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnDlSdxs.setOnClickListener(v -> startModelDownload(ImageGenRuntime.SDXS_URL, ImageGenRuntime.SDXS_FILENAME));
-        LinearLayout.LayoutParams dl1Lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        dl1Lp.rightMargin = dp(6);
-        dlRow.addView(btnDlSdxs, dl1Lp);
-
-        btnDlTurbo = makePillButton("SD-Turbo (1.8GB·4-step)", COL_SURFACE, COL_TEXT, dp(10));
-        btnDlTurbo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnDlTurbo.setOnClickListener(v -> startModelDownload(ImageGenRuntime.SDTURBO_URL, ImageGenRuntime.SDTURBO_FILENAME));
-        dlRow.addView(btnDlTurbo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout.LayoutParams dlRowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        dlRowLp.bottomMargin = dp(10);
-        imgCard.addView(dlRow, dlRowLp);
-
-        LinearLayout imgInputRow = new LinearLayout(this);
-        imgInputRow.setOrientation(LinearLayout.HORIZONTAL);
-        imgPromptInput = new EditText(this);
-        imgPromptInput.setHint("Describe an image (or use /imagine in chat)...");
-        imgPromptInput.setHintTextColor(0xFF64748B);
-        imgPromptInput.setTextColor(COL_TEXT);
-        imgPromptInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        imgPromptInput.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
-        imgPromptInput.setPadding(dp(12), dp(8), dp(12), dp(8));
-        LinearLayout.LayoutParams imgInLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        imgInLp.rightMargin = dp(8);
-        imgInputRow.addView(imgPromptInput, imgInLp);
-
-        btnGenImg = makePillButton("Generate", COL_ACCENT, Color.WHITE, dp(10));
-        btnGenImg.setOnClickListener(v -> {
-            String p = imgPromptInput.getText().toString().trim();
-            if (!p.isEmpty()) {
-                imgPromptInput.setText("");
-                imgCard.setVisibility(View.GONE);
-                runImageGeneration(p);
-            }
+        btnTtsToggle = makeIconBtn("🔊", COL_ACCENT);
+        btnTtsToggle.setOnClickListener(v -> {
+            ttsAutoSpeak = !ttsAutoSpeak;
+            if (!ttsAutoSpeak) stopSpeaking();
+            updateTtsButton();
+            Toast.makeText(this, ttsAutoSpeak ? "Voice replies ON" : "Voice replies muted", Toast.LENGTH_SHORT).show();
         });
-        imgInputRow.addView(btnGenImg);
-        imgCard.addView(imgInputRow);
+        topBar.addView(btnTtsToggle);
 
-        root.addView(imgCard, imgCardLp);
+        Button btnNew = makeIconBtn("＋", COL_TEXT);
+        LinearLayout.LayoutParams newLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        newLp.leftMargin = dp(4);
+        btnNew.setOnClickListener(v -> resetConversation());
+        topBar.addView(btnNew, newLp);
 
-        /* ==================== MODEL SETUP CARD ==================== */
-        setupCard = new LinearLayout(this);
-        setupCard.setOrientation(LinearLayout.VERTICAL);
-        setupCard.setBackground(roundedBox(COL_CARD, COL_BORDER, dp(16)));
-        setupCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardLp.setMargins(dp(14), dp(12), dp(14), dp(8));
+        root.addView(topBar);
 
-        TextView cardTitle = new TextView(this);
-        cardTitle.setText("Model Setup — Qwen4-35B-A3B");
-        cardTitle.setTextColor(COL_TEXT);
-        cardTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-        cardTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        setupCard.addView(cardTitle);
+        /* Subtle 1px divider */
+        View div = new View(this);
+        div.setBackgroundColor(0xFF1A2233);
+        root.addView(div, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1));
 
-        TextView cardDesc = new TextView(this);
-        cardDesc.setText("Loads your quantized 35B Qwen4 model pack directly from:\n"
-                + Qwen4Runtime.DEFAULT_PACK_DIR);
-        cardDesc.setTextColor(COL_TEXT_MUTED);
-        cardDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        cardDesc.setPadding(0, dp(4), 0, dp(10));
-        setupCard.addView(cardDesc);
-
-        setupStorageText = new TextView(this);
-        setupStorageText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        setupStorageText.setPadding(0, dp(2), 0, dp(6));
-        setupCard.addView(setupStorageText);
-
-        btnGrantStorage = makePillButton("Grant Storage Access", COL_AMBER, 0xFF0B0E14, dp(10));
-        btnGrantStorage.setOnClickListener(v -> requestAllFilesPermission());
-        LinearLayout.LayoutParams grantLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        grantLp.bottomMargin = dp(10);
-        setupCard.addView(btnGrantStorage, grantLp);
-
-        setupPackText = new TextView(this);
-        setupPackText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        setupPackText.setPadding(0, dp(2), 0, dp(12));
-        setupCard.addView(setupPackText);
-
-        loadSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        loadSpinner.setIndeterminate(true);
-        loadSpinner.setVisibility(View.GONE);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
-        spLp.bottomMargin = dp(10);
-        setupCard.addView(loadSpinner, spLp);
-
-        btnLoadQwen4 = makePillButton("Load Qwen4-35B-A3B", COL_ACCENT, Color.WHITE, dp(12));
-        btnLoadQwen4.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        btnLoadQwen4.setPadding(dp(16), dp(12), dp(16), dp(12));
-        btnLoadQwen4.setOnClickListener(v -> startQwen4Engine());
-        setupCard.addView(btnLoadQwen4, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        root.addView(setupCard, cardLp);
-
-        /* ==================== CHAT LIST ==================== */
+        /* Chat Scroll Area */
         chatScroll = new ScrollView(this);
         chatScroll.setFillViewport(true);
         chatContainer = new LinearLayout(this);
         chatContainer.setOrientation(LinearLayout.VERTICAL);
-        chatContainer.setPadding(dp(14), dp(8), dp(14), dp(12));
+        chatContainer.setPadding(dp(16), dp(14), dp(16), dp(16));
+
+        /* Clean Empty-State Hero */
+        emptyHero = new LinearLayout(this);
+        emptyHero.setOrientation(LinearLayout.VERTICAL);
+        emptyHero.setGravity(Gravity.CENTER_HORIZONTAL);
+        emptyHero.setPadding(dp(12), dp(36), dp(12), dp(20));
+
+        TextView heroTitle = new TextView(this);
+        heroTitle.setText(APP_BRAND);
+        heroTitle.setTextColor(COL_TEXT);
+        heroTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
+        heroTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        heroTitle.setGravity(Gravity.CENTER);
+        emptyHero.addView(heroTitle);
+
+        TextView heroSub = new TextView(this);
+        heroSub.setText("Qwen4-35B-A3B · " + DEVICE_SHORT + "\n100% On-Device Private AI");
+        heroSub.setTextColor(COL_TEXT_MUTED);
+        heroSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        heroSub.setGravity(Gravity.CENTER);
+        heroSub.setPadding(0, dp(6), 0, dp(20));
+        emptyHero.addView(heroSub);
+
+        heroStatus = new TextView(this);
+        heroStatus.setTextColor(COL_TEXT_MUTED);
+        heroStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        heroStatus.setGravity(Gravity.CENTER);
+        heroStatus.setPadding(0, 0, 0, dp(12));
+        emptyHero.addView(heroStatus);
+
+        heroProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        heroProgress.setIndeterminate(true);
+        heroProgress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(dp(220), dp(6));
+        hpLp.bottomMargin = dp(12);
+        emptyHero.addView(heroProgress, hpLp);
+
+        btnHeroAction = makePillBtn("Load Qwen4-35B-A3B", COL_ACCENT, Color.WHITE, dp(24));
+        btnHeroAction.setPadding(dp(24), dp(12), dp(24), dp(12));
+        btnHeroAction.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        btnHeroAction.setOnClickListener(v -> onHeroActionClick());
+        LinearLayout.LayoutParams haLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        haLp.bottomMargin = dp(28);
+        emptyHero.addView(btnHeroAction, haLp);
+
+        /* Prompt Suggestion Chips */
+        addSuggestionChip(emptyHero, "Explain how Mixture-of-Experts works in 3 sentences");
+        addSuggestionChip(emptyHero, "/imagine neon rain in Tokyo at night, cinematic");
+        addSuggestionChip(emptyHero, "Write a clean Python function to parse JSON");
+
+        chatContainer.addView(emptyHero);
         chatScroll.addView(chatContainer);
         root.addView(chatScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        /* ==================== COMPOSER BAR ==================== */
-        LinearLayout composerWrap = new LinearLayout(this);
-        composerWrap.setOrientation(LinearLayout.HORIZONTAL);
-        composerWrap.setGravity(Gravity.CENTER_VERTICAL);
-        composerWrap.setBackgroundColor(COL_SURFACE);
-        composerWrap.setPadding(dp(12), dp(10), dp(12), dp(10));
+        /* Modern Floating Pill Composer */
+        LinearLayout composerOuter = new LinearLayout(this);
+        composerOuter.setOrientation(LinearLayout.VERTICAL);
+        composerOuter.setPadding(dp(12), dp(8), dp(12), dp(12));
+        composerOuter.setBackgroundColor(COL_BG);
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setBackground(roundedBox(COL_SURFACE, COL_BORDER, dp(26)));
+        pill.setPadding(dp(6), dp(5), dp(6), dp(5));
+
+        btnMic = makeCircleBtn("🎤", COL_CARD, COL_TEXT);
+        btnMic.setOnClickListener(v -> toggleVoiceInput());
+        pill.addView(btnMic, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
         promptInput = new EditText(this);
-        promptInput.setHint("Message Qwen4-35B-A3B...");
+        promptInput.setHint("Ask anything or /imagine...");
         promptInput.setHintTextColor(0xFF64748B);
         promptInput.setTextColor(COL_TEXT);
         promptInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        promptInput.setBackground(roundedBox(COL_BG, COL_BORDER, dp(22)));
-        promptInput.setPadding(dp(16), dp(10), dp(16), dp(10));
+        promptInput.setBackground(null);
+        promptInput.setPadding(dp(10), dp(8), dp(10), dp(8));
         promptInput.setMaxLines(4);
-        LinearLayout.LayoutParams inpLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        inpLp.rightMargin = dp(8);
-        composerWrap.addView(promptInput, inpLp);
+        pill.addView(promptInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        btnSend = makePillButton("Send", COL_ACCENT, Color.WHITE, dp(22));
-        btnSend.setPadding(dp(18), dp(10), dp(18), dp(10));
+        btnSend = makeCircleBtn("↑", COL_ACCENT, Color.WHITE);
         btnSend.setOnClickListener(v -> onSendClicked());
-        composerWrap.addView(btnSend);
+        pill.addView(btnSend, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
-        root.addView(composerWrap);
+        composerOuter.addView(pill);
+        root.addView(composerOuter);
+
         setContentView(root);
-
-        refreshSetupStatus();
+        updateTtsButton();
     }
 
-    @Override
-    protected void onResume() {
-        super.onResume();
-        refreshSetupStatus();
+    private void addSuggestionChip(LinearLayout parent, String text) {
+        TextView chip = new TextView(this);
+        chip.setText(text);
+        chip.setTextColor(COL_TEXT_MUTED);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        chip.setBackground(roundedBox(COL_SURFACE, COL_BORDER, dp(14)));
+        chip.setPadding(dp(16), dp(11), dp(16), dp(11));
+        chip.setOnClickListener(v -> {
+            promptInput.setText(text);
+            onSendClicked();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        parent.addView(chip, lp);
     }
 
-    private boolean hasAllFilesAccess() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            return Environment.isExternalStorageManager();
-        }
-        return true;
+    private void updateTtsButton() {
+        btnTtsToggle.setText(ttsAutoSpeak ? "🔊" : "🔇");
+        btnTtsToggle.setTextColor(ttsAutoSpeak ? COL_ACCENT : COL_TEXT_MUTED);
     }
 
-    private void requestAllFilesPermission() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(i);
-            } catch (Exception e) {
-                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+    /* ==================== POPUP MENU & CLEAN MODAL DIALOGS ==================== */
+
+    private void showMainMenu(View anchor) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        Menu m = pm.getMenu();
+        m.add(0, 1, 0, runtime.isReady() ? "Model Setup (Qwen4 Ready ✓)" : "Model Setup (Load Qwen4-35B)");
+        File imgModel = ImageGenRuntime.findInstalledModel();
+        m.add(0, 2, 1, imgModel != null ? "Image Generation (Ready ✓)" : "Image Generation (Download Model)");
+        m.add(0, 3, 2, apiServer.isRunning() ? "OpenAI API Server (Running ●)" : "OpenAI API Server (Off)");
+        m.add(0, 4, 3, "Voice & Default Assistant (Replace Gemini)");
+        m.add(0, 5, 4, "New Chat");
+
+        pm.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 1: showModelSetupDialog(); return true;
+                case 2: showImageGenDialog(); return true;
+                case 3: showApiServerDialog(); return true;
+                case 4: showVoiceAssistantDialog(); return true;
+                case 5: resetConversation(); return true;
+                default: return false;
             }
-        }
+        });
+        pm.show();
     }
 
-    private void refreshSetupStatus() {
+    private void showModelSetupDialog() {
+        LinearLayout box = makeDialogContainer();
         boolean permOk = hasAllFilesAccess();
-        if (permOk) {
-            setupStorageText.setText("✓ Step 1: Storage access granted");
-            setupStorageText.setTextColor(COL_GREEN);
-            btnGrantStorage.setVisibility(View.GONE);
-        } else {
-            setupStorageText.setText("⚠ Step 1: Grant 'All files access' so QPixelAI can read the 24 GB model pack");
-            setupStorageText.setTextColor(COL_AMBER);
-            btnGrantStorage.setVisibility(View.VISIBLE);
-        }
-
         Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
-        double gb = st.totalBytes / 1e9;
-        double ramGb = Qwen4Runtime.readDeviceRamGb();
         double availGb = Qwen4Runtime.readAvailableRamGb();
+        double totalGb = Qwen4Runtime.readDeviceRamGb();
         int hot = Qwen4Runtime.computeHotExperts(availGb);
 
-        if (st.ready) {
-            setupPackText.setText(String.format(Locale.US,
-                    "✓ Step 2: All %d/%d Qwen4-35B-A3B files ready (%.1f GB)\n"
-                    + "   RAM: %.1f GB free / %.1f GB total → %d/256 hot experts in RAM (LMKD-safe)",
-                    st.foundCount, st.totalCount, gb, availGb, ramGb, hot));
-            setupPackText.setTextColor(COL_GREEN);
-        } else if (!permOk) {
-            setupPackText.setText("○ Step 2: Waiting for storage permission to inspect qwen4-pack...");
-            setupPackText.setTextColor(COL_TEXT_MUTED);
+        TextView info = new TextView(this);
+        info.setTextColor(COL_TEXT);
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        info.setLineSpacing(dp(3), 1f);
+        info.setText(String.format(Locale.US,
+                "Folder: %s\n\n"
+                + "Storage Access: %s\n"
+                + "Model Pack: %d/%d files (%.1f GB)\n"
+                + "RAM: %.1f GB free / %.1f GB total\n"
+                + "Hot Experts: %d / 256 in RAM (LMKD-safe)\n"
+                + "Engine State: %s",
+                st.dir.getAbsolutePath(),
+                permOk ? "Granted ✓" : "Required ⚠",
+                st.foundCount, st.totalCount, st.totalBytes / 1e9,
+                availGb, totalGb, hot,
+                runtime.isReady() ? "Loaded & Ready ✓" : "Not loaded"));
+        box.addView(info);
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Qwen4-35B-A3B Setup")
+                .setView(box)
+                .setNegativeButton("Close", null);
+
+        if (!permOk) {
+            b.setPositiveButton("Grant Storage Access", (d, w) -> requestAllFilesPermission());
+        } else if (runtime.isReady()) {
+            b.setPositiveButton("Unload Model", (d, w) -> {
+                runtime.stop();
+                refreshModelUi();
+                Toast.makeText(this, "Qwen4 unloaded from RAM", Toast.LENGTH_SHORT).show();
+            });
+        } else if (st.ready) {
+            b.setPositiveButton("Load Qwen4-35B-A3B", (d, w) -> startQwen4Engine());
+        }
+        b.show();
+    }
+
+    private void showImageGenDialog() {
+        LinearLayout box = makeDialogContainer();
+        File installed = ImageGenRuntime.findInstalledModel();
+
+        TextView status = new TextView(this);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        status.setPadding(0, 0, 0, dp(10));
+        if (installed != null) {
+            int steps = ImageGenRuntime.defaultStepsFor(installed);
+            status.setText(String.format(Locale.US,
+                    "✓ Active Model: %s\n   %.0f MB · %d step%s · 512×512 CPU",
+                    installed.getName(), installed.length() / 1e6, steps, steps > 1 ? "s" : ""));
+            status.setTextColor(COL_GREEN);
         } else {
-            StringBuilder miss = new StringBuilder();
-            for (int i = 0; i < Math.min(3, st.missingFiles.size()); i++) {
-                if (i > 0) miss.append(", ");
-                miss.append(st.missingFiles.get(i));
-            }
-            setupPackText.setText(String.format(Locale.US,
-                    "✗ Step 2: Found %d/%d files in qwen4-pack (missing: %s)",
-                    st.foundCount, st.totalCount, miss.toString()));
-            setupPackText.setTextColor(COL_RED);
+            status.setText("No image model installed yet.\nChoose a fast CPU diffusion model to download:");
+            status.setTextColor(COL_AMBER);
         }
+        box.addView(status);
 
-        boolean canLoad = permOk && st.ready && !runtime.isReady();
-        btnLoadQwen4.setEnabled(canLoad);
-        btnLoadQwen4.setAlpha(canLoad ? 1.0f : 0.45f);
-        if (runtime.isReady()) {
-            btnLoadQwen4.setText("Qwen4-35B-A3B Loaded ✓");
-        }
+        ProgressBar dlBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        dlBar.setMax(100);
+        dlBar.setVisibility(View.GONE);
+        box.addView(dlBar);
+
+        LinearLayout dlRow = new LinearLayout(this);
+        dlRow.setOrientation(LinearLayout.HORIZONTAL);
+        dlRow.setPadding(0, dp(8), 0, dp(12));
+
+        Button bSdxs = makePillBtn("SDXS-512 (683MB)", COL_ACCENT_DARK, Color.WHITE, dp(10));
+        bSdxs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l1.rightMargin = dp(6);
+        dlRow.addView(bSdxs, l1);
+
+        Button bTurbo = makePillBtn("SD-Turbo (1.8GB)", COL_CARD, COL_TEXT, dp(10));
+        bTurbo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        dlRow.addView(bTurbo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(dlRow);
+
+        EditText imgPrompt = new EditText(this);
+        imgPrompt.setHint("Or enter an image prompt here...");
+        imgPrompt.setTextColor(COL_TEXT);
+        imgPrompt.setHintTextColor(0xFF64748B);
+        imgPrompt.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        imgPrompt.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.addView(imgPrompt);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Image Generation (CPU)")
+                .setView(box)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Generate", (d, w) -> {
+                    String p = imgPrompt.getText().toString().trim();
+                    if (!p.isEmpty()) runImageGeneration(p);
+                })
+                .create();
+
+        bSdxs.setOnClickListener(v -> downloadInDialog(ImageGenRuntime.SDXS_URL, ImageGenRuntime.SDXS_FILENAME, status, dlBar, bSdxs, bTurbo));
+        bTurbo.setOnClickListener(v -> downloadInDialog(ImageGenRuntime.SDTURBO_URL, ImageGenRuntime.SDTURBO_FILENAME, status, dlBar, bSdxs, bTurbo));
+        dlg.show();
     }
 
-    private void toggleSetupCard() {
-        setupCard.setVisibility(setupCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-        refreshSetupStatus();
-    }
-
-    private void toggleApiCard() {
-        apiCard.setVisibility(apiCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-    }
-
-    private void toggleImgCard() {
-        imgCard.setVisibility(imgCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-        refreshImageModelStatus();
-    }
-
-    private void refreshImageModelStatus() {
-        File f = ImageGenRuntime.findInstalledModel();
-        if (f != null) {
-            int steps = ImageGenRuntime.defaultStepsFor(f);
-            imgStatusText.setText(String.format(Locale.US,
-                    "✓ Ready: %s (%.0f MB · %d step%s · 512×512)\nTip: Type '/imagine <prompt>' in chat or generate below",
-                    f.getName(), f.length() / 1e6, steps, steps > 1 ? "s" : ""));
-            imgStatusText.setTextColor(COL_GREEN);
-            btnImgToggle.setTextColor(COL_GREEN);
-            btnGenImg.setEnabled(true);
-            btnGenImg.setAlpha(1.0f);
-        } else {
-            imgStatusText.setText("No diffusion model found. Tap below to download a fast CPU model (~2-10s/image):");
-            imgStatusText.setTextColor(COL_AMBER);
-            btnGenImg.setEnabled(false);
-            btnGenImg.setAlpha(0.45f);
-        }
-    }
-
-    private void startModelDownload(String url, String filename) {
+    private void downloadInDialog(String url, String filename, TextView status, ProgressBar bar, Button b1, Button b2) {
         if (downloadingModel) return;
         if (!hasAllFilesAccess()) {
             requestAllFilesPermission();
             return;
         }
         downloadingModel = true;
-        btnDlSdxs.setEnabled(false);
-        btnDlTurbo.setEnabled(false);
-        imgDownloadProgress.setVisibility(View.VISIBLE);
-        imgDownloadProgress.setProgress(0);
-        imgStatusText.setText("Downloading " + filename + "...");
-        imgStatusText.setTextColor(COL_AMBER);
+        b1.setEnabled(false);
+        b2.setEnabled(false);
+        bar.setVisibility(View.VISIBLE);
+        bar.setProgress(0);
+        status.setText("Downloading " + filename + "...");
+        status.setTextColor(COL_AMBER);
 
         imageExecutor.execute(() -> ImageGenRuntime.downloadModel(
                 url, filename, ImageGenRuntime.DEFAULT_MODELS_DIR, new ImageGenRuntime.DownloadListener() {
@@ -540,53 +510,463 @@ public class MainActivity extends Activity {
                         runOnUiThread(() -> {
                             if (tot > 0) {
                                 int pct = (int) ((100L * dl) / tot);
-                                imgDownloadProgress.setProgress(pct);
-                                imgStatusText.setText(String.format(Locale.US,
-                                        "Downloading %s: %.1f / %.1f MB (%d%%)",
+                                bar.setProgress(pct);
+                                status.setText(String.format(Locale.US, "Downloading %s: %.1f / %.1f MB (%d%%)",
                                         filename, dl / 1e6, tot / 1e6, pct));
-                            } else {
-                                imgStatusText.setText(String.format(Locale.US,
-                                        "Downloading %s: %.1f MB...", filename, dl / 1e6));
                             }
                         });
                     }
-
                     @Override
                     public void onComplete(File modelFile) {
                         runOnUiThread(() -> {
                             downloadingModel = false;
-                            btnDlSdxs.setEnabled(true);
-                            btnDlTurbo.setEnabled(true);
-                            imgDownloadProgress.setVisibility(View.GONE);
-                            refreshImageModelStatus();
-                            addSystemNotice("Downloaded " + modelFile.getName() + "! Type '/imagine <prompt>' to generate images.");
+                            b1.setEnabled(true);
+                            b2.setEnabled(true);
+                            bar.setVisibility(View.GONE);
+                            status.setText("✓ Ready: " + modelFile.getName());
+                            status.setTextColor(COL_GREEN);
+                            Toast.makeText(MainActivity.this, "Downloaded " + modelFile.getName(), Toast.LENGTH_SHORT).show();
                         });
                     }
-
                     @Override
                     public void onError(String message) {
                         runOnUiThread(() -> {
                             downloadingModel = false;
-                            btnDlSdxs.setEnabled(true);
-                            btnDlTurbo.setEnabled(true);
-                            imgDownloadProgress.setVisibility(View.GONE);
-                            imgStatusText.setText("✗ " + message);
-                            imgStatusText.setTextColor(COL_RED);
+                            b1.setEnabled(true);
+                            b2.setEnabled(true);
+                            bar.setVisibility(View.GONE);
+                            status.setText("✗ " + message);
+                            status.setTextColor(COL_RED);
                         });
                     }
                 }));
     }
 
+    private void showApiServerDialog() {
+        LinearLayout box = makeDialogContainer();
+
+        TextView status = new TextView(this);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        status.setTextIsSelectable(true);
+        status.setPadding(0, 0, 0, dp(10));
+        if (apiServer.isRunning()) {
+            status.setText(String.format(Locale.US,
+                    "✓ Running at http://%s:%d/v1\nAuth: %s\nEndpoints: /v1/chat/completions, /v1/images/generations, /v1/models",
+                    OpenAiServer.getLocalIpAddress(), apiServer.getPort(),
+                    apiServer.isAuthEnabled() ? "Bearer API key" : "Open (no key required)"));
+            status.setTextColor(COL_GREEN);
+        } else {
+            status.setText("Stopped · Leave API key blank for open access.");
+            status.setTextColor(COL_TEXT_MUTED);
+        }
+        box.addView(status);
+
+        EditText portIn = new EditText(this);
+        portIn.setText(String.valueOf(savedApiPort));
+        portIn.setHint("Port (default 8080)");
+        portIn.setTextColor(COL_TEXT);
+        portIn.setHintTextColor(0xFF64748B);
+        portIn.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        portIn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pLp.bottomMargin = dp(8);
+        box.addView(portIn, pLp);
+
+        EditText keyIn = new EditText(this);
+        keyIn.setText(savedApiKey);
+        keyIn.setHint("Optional API key (blank = no auth)");
+        keyIn.setTextColor(COL_TEXT);
+        keyIn.setHintTextColor(0xFF64748B);
+        keyIn.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        keyIn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        box.addView(keyIn);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("OpenAI-Compatible API")
+                .setView(box)
+                .setNegativeButton("Close", null)
+                .setPositiveButton(apiServer.isRunning() ? "Stop Server" : "Start Server", (d, w) -> {
+                    if (apiServer.isRunning()) {
+                        apiServer.stop();
+                        Toast.makeText(this, "API Server stopped", Toast.LENGTH_SHORT).show();
+                    } else {
+                        try {
+                            savedApiPort = Integer.parseInt(portIn.getText().toString().trim());
+                        } catch (Exception ignored) { savedApiPort = 8080; }
+                        savedApiKey = keyIn.getText().toString().trim();
+                        try {
+                            apiServer.start(savedApiPort, savedApiKey);
+                            Toast.makeText(this, "API running at http://"
+                                    + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/v1",
+                                    Toast.LENGTH_LONG).show();
+                        } catch (Exception e) {
+                            Toast.makeText(this, "Failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void showVoiceAssistantDialog() {
+        LinearLayout box = makeDialogContainer();
+
+        boolean micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        TextView info = new TextView(this);
+        info.setTextColor(COL_TEXT);
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        info.setLineSpacing(dp(3), 1f);
+        info.setText("Make " + APP_BRAND + " your default local AI assistant instead of Gemini:\n\n"
+                + "• Voice Replies (TTS): " + (ttsAutoSpeak ? "ON ✓" : "Muted") + "\n"
+                + "• Microphone (STT): " + (micOk ? "Granted ✓" : "Tap Mic to grant") + "\n\n"
+                + "Tap 'Choose Default Assistant' below → Digital assistant app → select " + APP_BRAND + ".");
+        box.addView(info);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Voice & Default Assistant")
+                .setView(box)
+                .setNeutralButton(ttsAutoSpeak ? "Mute TTS" : "Enable TTS", (d, w) -> {
+                    ttsAutoSpeak = !ttsAutoSpeak;
+                    if (!ttsAutoSpeak) stopSpeaking();
+                    updateTtsButton();
+                })
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Choose Default Assistant", (d, w) -> openDefaultAssistantSettings())
+                .show();
+    }
+
+    private void openDefaultAssistantSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+            } catch (Exception ignored) {
+                Toast.makeText(this, "Open Settings → Apps → Default apps → Digital assistant app", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /* ==================== VOICE STT (SPEECH-TO-TEXT) ==================== */
+
+    private void toggleVoiceInput() {
+        if (listening) {
+            stopListening();
+        } else {
+            startListening();
+        }
+    }
+
+    private void startListening() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingVoiceAssist = true;
+            requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, REQ_AUDIO_PERM);
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "On-device speech recognition service not available", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        stopSpeaking();
+
+        if (speechRecognizer == null) {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle params) { setMicListening(true); }
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float rmsdB) {}
+                @Override public void onBufferReceived(byte[] buffer) {}
+                @Override public void onEndOfSpeech() { setMicListening(false); }
+                @Override public void onEvent(int eventType, Bundle params) {}
+
+                @Override
+                public void onError(int error) {
+                    setMicListening(false);
+                }
+
+                @Override
+                public void onPartialResults(Bundle partial) {
+                    ArrayList<String> list = partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (list != null && !list.isEmpty()) {
+                        promptInput.setText(list.get(0));
+                        promptInput.setSelection(promptInput.getText().length());
+                    }
+                }
+
+                @Override
+                public void onResults(Bundle results) {
+                    setMicListening(false);
+                    ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (list != null && !list.isEmpty()) {
+                        String spoken = list.get(0).trim();
+                        if (!spoken.isEmpty()) {
+                            promptInput.setText(spoken);
+                            onSendClicked();
+                        }
+                    }
+                }
+            });
+        }
+
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault());
+        setMicListening(true);
+        speechRecognizer.startListening(intent);
+    }
+
+    private void stopListening() {
+        if (speechRecognizer != null) speechRecognizer.stopListening();
+        setMicListening(false);
+    }
+
+    private void setMicListening(boolean active) {
+        listening = active;
+        runOnUiThread(() -> {
+            btnMic.setBackground(roundedBox(active ? COL_RED : COL_CARD, active ? COL_RED : COL_CARD, dp(20)));
+            btnMic.setText(active ? "■" : "🎤");
+            promptInput.setHint(active ? "Listening..." : "Ask anything or /imagine...");
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_AUDIO_PERM && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED && pendingVoiceAssist) {
+            pendingVoiceAssist = false;
+            startListening();
+        }
+    }
+
+    /* ==================== MODEL LOADING & CHAT ==================== */
+
+    private boolean hasAllFilesAccess() {
+        return Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager();
+    }
+
+    private void requestAllFilesPermission() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            }
+        }
+    }
+
+    private void refreshModelUi() {
+        boolean permOk = hasAllFilesAccess();
+        Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
+
+        if (runtime.isReady()) {
+            statusDot.setText(String.format(Locale.US, "● Qwen4-35B Ready (%d/256 hot)", runtime.getHotExperts()));
+            statusDot.setTextColor(COL_GREEN);
+            heroStatus.setText("Qwen4-35B-A3B is loaded in RAM and ready.");
+            heroStatus.setTextColor(COL_GREEN);
+            btnHeroAction.setVisibility(View.GONE);
+            heroProgress.setVisibility(View.GONE);
+        } else if (loadingModel) {
+            statusDot.setTextColor(COL_AMBER);
+            btnHeroAction.setEnabled(false);
+            heroProgress.setVisibility(View.VISIBLE);
+        } else if (!permOk) {
+            statusDot.setText("● Storage access needed");
+            statusDot.setTextColor(COL_AMBER);
+            heroStatus.setText("Grant storage access to load your 24 GB Qwen4-35B-A3B pack.");
+            heroStatus.setTextColor(COL_AMBER);
+            btnHeroAction.setVisibility(View.VISIBLE);
+            btnHeroAction.setEnabled(true);
+            btnHeroAction.setText("Grant Storage Access");
+        } else if (!st.ready) {
+            statusDot.setText("● Model pack missing");
+            statusDot.setTextColor(COL_RED);
+            heroStatus.setText(String.format(Locale.US,
+                    "Found %d/%d files in %s", st.foundCount, st.totalCount, st.dir.getAbsolutePath()));
+            heroStatus.setTextColor(COL_RED);
+            btnHeroAction.setVisibility(View.VISIBLE);
+            btnHeroAction.setEnabled(true);
+            btnHeroAction.setText("Check Model Setup");
+        } else {
+            double availGb = Qwen4Runtime.readAvailableRamGb();
+            int hot = Qwen4Runtime.computeHotExperts(availGb);
+            statusDot.setText("● Ready to load · Tap here");
+            statusDot.setTextColor(COL_ACCENT);
+            heroStatus.setText(String.format(Locale.US,
+                    "✓ %d/%d Qwen4 files ready (%.1f GB) · %d/256 hot experts",
+                    st.foundCount, st.totalCount, st.totalBytes / 1e9, hot));
+            heroStatus.setTextColor(COL_TEXT_MUTED);
+            btnHeroAction.setVisibility(View.VISIBLE);
+            btnHeroAction.setEnabled(true);
+            btnHeroAction.setText("Load Qwen4-35B-A3B");
+        }
+    }
+
+    private void onHeroActionClick() {
+        if (!hasAllFilesAccess()) {
+            requestAllFilesPermission();
+            return;
+        }
+        Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
+        if (!st.ready) {
+            showModelSetupDialog();
+            return;
+        }
+        startQwen4Engine();
+    }
+
+    private void startQwen4Engine() {
+        if (loadingModel || runtime.isReady()) return;
+        Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
+        if (!st.ready) return;
+
+        loadingModel = true;
+        heroProgress.setVisibility(View.VISIBLE);
+        btnHeroAction.setEnabled(false);
+        btnHeroAction.setText("Loading Qwen4-35B-A3B...");
+        statusDot.setText("● Loading Qwen4-35B...");
+        statusDot.setTextColor(COL_AMBER);
+
+        executor.execute(() -> {
+            try {
+                runtime.start(getApplicationContext(), st.dir, msg -> runOnUiThread(() -> {
+                    statusDot.setText("● " + msg);
+                    heroStatus.setText(msg);
+                }));
+                runOnUiThread(() -> {
+                    loadingModel = false;
+                    refreshModelUi();
+                    Toast.makeText(this, "Qwen4-35B-A3B Ready", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    loadingModel = false;
+                    heroProgress.setVisibility(View.GONE);
+                    btnHeroAction.setEnabled(true);
+                    btnHeroAction.setText("Retry Load Qwen4-35B-A3B");
+                    statusDot.setText("● Load failed");
+                    statusDot.setTextColor(COL_RED);
+                    heroStatus.setText("Error: " + e.getMessage());
+                    heroStatus.setTextColor(COL_RED);
+                });
+            }
+        });
+    }
+
+    private void resetConversation() {
+        if (generating) return;
+        stopSpeaking();
+        conversationTokens.clear();
+        hasSystemPrompt = false;
+        chatContainer.removeAllViews();
+        chatContainer.addView(emptyHero);
+        emptyHero.setVisibility(View.VISIBLE);
+        refreshModelUi();
+    }
+
+    private void onSendClicked() {
+        if (generating) {
+            runtime.cancelCurrent();
+            stopSpeaking();
+            return;
+        }
+        String text = promptInput.getText().toString().trim();
+        if (text.isEmpty()) return;
+
+        stopSpeaking();
+
+        if (text.startsWith("/imagine ") || text.startsWith("/img ")) {
+            String imgPrompt = text.substring(text.indexOf(' ') + 1).trim();
+            promptInput.setText("");
+            if (!imgPrompt.isEmpty()) runImageGeneration(imgPrompt);
+            return;
+        }
+
+        if (!runtime.isReady()) {
+            Toast.makeText(this, "Loading Qwen4-35B-A3B first...", Toast.LENGTH_SHORT).show();
+            startQwen4Engine();
+            return;
+        }
+
+        emptyHero.setVisibility(View.GONE);
+        promptInput.setText("");
+        generating = true;
+        btnSend.setText("■");
+        btnSend.setBackground(roundedBox(COL_RED, COL_RED, dp(20)));
+
+        addBubble(text, true);
+        final BubbleViews assistantBubble = addBubble("Thinking...", false);
+
+        executor.execute(() -> {
+            Qwen4Tokenizer tok = runtime.getTokenizer();
+            if (!hasSystemPrompt) {
+                for (int id : Qwen4Tokenizer.ROLE_SYSTEM) conversationTokens.add(id);
+                conversationTokens.addAll(tok.encode(
+                        "You are Qwen4, a helpful, concise local AI assistant running on a " + DEVICE_FULL + "."));
+                conversationTokens.add(Qwen4Tokenizer.IM_END);
+                conversationTokens.add(Qwen4Tokenizer.NL);
+                hasSystemPrompt = true;
+            }
+            for (int id : Qwen4Tokenizer.ROLE_USER) conversationTokens.add(id);
+            conversationTokens.addAll(tok.encode(text));
+            conversationTokens.add(Qwen4Tokenizer.IM_END);
+            conversationTokens.add(Qwen4Tokenizer.NL);
+            for (int id : Qwen4Tokenizer.ROLE_ASSIST) conversationTokens.add(id);
+
+            runtime.generate(new ArrayList<>(conversationTokens), 512, new Qwen4Runtime.StreamListener() {
+                @Override
+                public void onPrefill(int promptTokens, int reusedTokens, double prefillSec) {
+                    runOnUiThread(() -> assistantBubble.meta.setText(
+                            String.format(Locale.US, "Prefill %.1fs...", prefillSec)));
+                }
+
+                @Override
+                public void onTextUpdate(String fullAssistantText) {
+                    runOnUiThread(() -> {
+                        assistantBubble.body.setText(fullAssistantText);
+                        scrollToBottom();
+                    });
+                }
+
+                @Override
+                public void onDone(String fullAssistantText, List<Integer> generatedIds, Qwen4Runtime.GenStats stats) {
+                    conversationTokens.addAll(generatedIds);
+                    conversationTokens.add(Qwen4Tokenizer.IM_END);
+                    conversationTokens.add(Qwen4Tokenizer.NL);
+
+                    final String reply = fullAssistantText.isEmpty() ? "(empty response)" : fullAssistantText;
+                    runOnUiThread(() -> {
+                        assistantBubble.body.setText(reply);
+                        assistantBubble.meta.setText(String.format(Locale.US,
+                                "%.1f tok/s · %d tokens", stats.tokPerSec(), stats.generatedTokens));
+                        finishGenUi();
+                        speakText(reply);
+                    });
+                }
+
+                @Override
+                public void onError(String message) {
+                    runOnUiThread(() -> {
+                        assistantBubble.body.setText("Error: " + message);
+                        assistantBubble.body.setTextColor(COL_RED);
+                        finishGenUi();
+                    });
+                }
+            });
+        });
+    }
+
     private void runImageGeneration(String prompt) {
         File model = ImageGenRuntime.findInstalledModel();
         if (model == null) {
-            imgCard.setVisibility(View.VISIBLE);
-            refreshImageModelStatus();
-            addSystemNotice("Download SDXS-512 (683 MB) or SD-Turbo (1.85 GB) in the Img panel first.");
+            showImageGenDialog();
             return;
         }
+        emptyHero.setVisibility(View.GONE);
         addBubble("/imagine " + prompt, true);
-        final BubbleViews statusBubble = addBubble("Generating 512×512 image on CPU...", false);
+        final BubbleViews statusBubble = addBubble("Generating 512×512 image...", false);
         statusBubble.meta.setText(model.getName());
 
         imageExecutor.execute(() -> imageRuntime.generate(
@@ -606,16 +986,13 @@ public class MainActivity extends Activity {
                                 iv.setImageBitmap(bmp);
                                 iv.setAdjustViewBounds(true);
                                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                                LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
-                                        dp(260), dp(260));
+                                LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(264), dp(264));
                                 ivLp.topMargin = dp(8);
                                 statusBubble.bubble.addView(iv, 1, ivLp);
                             }
                             statusBubble.meta.setText(String.format(Locale.US,
-                                    "%d×%d · %d step%s · %.1fs · Saved to Pictures/QAI/%s",
-                                    width, height, steps, steps > 1 ? "s" : "", elapsedSec, imageFile.getName()));
-                            telemetryBar.setText(String.format(Locale.US,
-                                    "Generated %d×%d image in %.1fs (%s)", width, height, elapsedSec, model.getName()));
+                                    "%d×%d · %d step%s · %.1fs · Saved to Pictures/QAI",
+                                    width, height, steps, steps > 1 ? "s" : "", elapsedSec));
                             scrollToBottom();
                         });
                     }
@@ -631,201 +1008,14 @@ public class MainActivity extends Activity {
                 }));
     }
 
-    private void toggleApiServer() {
-        if (apiServer.isRunning()) {
-            apiServer.stop();
-            btnStartStopApi.setText("Enable OpenAI API Server");
-            btnStartStopApi.setBackground(roundedBox(COL_ACCENT, COL_ACCENT, dp(10)));
-            btnApiToggle.setText("API");
-            btnApiToggle.setTextColor(COL_TEXT);
-            btnApiToggle.setBackground(roundedBox(COL_CARD, COL_BORDER, dp(12)));
-            apiStatusText.setText("Server stopped · Leave API key blank for open access");
-            apiStatusText.setTextColor(COL_TEXT_MUTED);
-        } else {
-            int port = 8080;
-            try { port = Integer.parseInt(apiPortInput.getText().toString().trim()); } catch (Exception ignored) {}
-            String key = apiKeyInput.getText().toString().trim();
-            try {
-                apiServer.start(port, key);
-                String ip = OpenAiServer.getLocalIpAddress();
-                String authInfo = key.isEmpty() ? "No API key required (open)" : "Bearer API key enabled";
-                btnStartStopApi.setText("Stop API Server");
-                btnStartStopApi.setBackground(roundedBox(COL_RED, COL_RED, dp(10)));
-                btnApiToggle.setText("API ●");
-                btnApiToggle.setTextColor(COL_GREEN);
-                btnApiToggle.setBackground(roundedBox(0xFF102A22, COL_GREEN, dp(12)));
-                apiStatusText.setText(String.format(Locale.US,
-                        "✓ Running at http://%s:%d/v1\n%s · Endpoints: /v1/chat/completions, /v1/models, /health",
-                        ip, apiServer.getPort(), authInfo));
-                apiStatusText.setTextColor(COL_GREEN);
-            } catch (Exception e) {
-                apiStatusText.setText("Failed to start server: " + e.getMessage());
-                apiStatusText.setTextColor(COL_RED);
-            }
-        }
-    }
-
-    private void setStatus(String label, int fg, int bg) {
-        runOnUiThread(() -> {
-            statusPill.setText(label);
-            statusPill.setTextColor(fg);
-            statusPill.setBackground(roundedBox(bg, fg, dp(16)));
-        });
-    }
-
-    private void startQwen4Engine() {
-        Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
-        if (!st.ready) {
-            refreshSetupStatus();
-            return;
-        }
-
-        btnLoadQwen4.setEnabled(false);
-        btnLoadQwen4.setText("Loading Qwen4 tokenizer...");
-        loadSpinner.setVisibility(View.VISIBLE);
-        setStatus("● Loading", COL_AMBER, 0xFF262218);
-        telemetryBar.setText("Loading Qwen4 BPE tokenizer & mapping 35B weights into RAM...");
-
-        executor.execute(() -> {
-            try {
-                runtime.start(getApplicationContext(), st.dir, msg -> runOnUiThread(() -> {
-                    btnLoadQwen4.setText(msg);
-                    telemetryBar.setText(msg);
-                }));
-
-                runOnUiThread(() -> {
-                    loadSpinner.setVisibility(View.GONE);
-                    btnLoadQwen4.setText("Qwen4-35B-A3B Loaded ✓");
-                    setupCard.setVisibility(View.GONE);
-                    setStatus("● Ready", COL_GREEN, 0xFF102A22);
-                    telemetryBar.setText(String.format(Locale.US,
-                            "Qwen4-35B-A3B Ready · %d/256 hot experts in RAM · %.1f GB RAM",
-                            runtime.getHotExperts(), runtime.getTotalRamGb()));
-                    addSystemNotice("Qwen4-35B-A3B is loaded and running locally on your Pixel 11 Pro. Ask anything!");
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    loadSpinner.setVisibility(View.GONE);
-                    btnLoadQwen4.setEnabled(true);
-                    btnLoadQwen4.setText("Retry Load Qwen4-35B-A3B");
-                    setStatus("● Error", COL_RED, 0xFF2B1418);
-                    telemetryBar.setText("Load failed: " + e.getMessage());
-                    addSystemNotice("Error starting Qwen4-35B-A3B:\n" + e.getMessage());
-                });
-            }
-        });
-    }
-
-    private void resetConversation() {
-        if (generating) return;
-        conversationTokens.clear();
-        hasSystemPrompt = false;
-        chatContainer.removeAllViews();
-        if (runtime.isReady()) {
-            addSystemNotice("Started a new chat with Qwen4-35B-A3B.");
-        }
-    }
-
-    private void onSendClicked() {
-        if (generating) {
-            runtime.cancelCurrent();
-            return;
-        }
-        String text = promptInput.getText().toString().trim();
-        if (text.isEmpty()) return;
-
-        if (text.startsWith("/imagine ") || text.startsWith("/img ")) {
-            String imgPrompt = text.substring(text.indexOf(' ') + 1).trim();
-            promptInput.setText("");
-            if (!imgPrompt.isEmpty()) runImageGeneration(imgPrompt);
-            return;
-        }
-
-        if (!runtime.isReady()) {
-            setupCard.setVisibility(View.VISIBLE);
-            addSystemNotice("Tap 'Load Qwen4-35B-A3B' above first so the model is loaded into RAM.");
-            return;
-        }
-
-        promptInput.setText("");
-        generating = true;
-        btnSend.setText("Stop");
-        btnSend.setBackground(roundedBox(COL_RED, COL_RED, dp(22)));
-
-        addBubble(text, true);
-        final BubbleViews assistantBubble = addBubble("Thinking...", false);
-
-        executor.execute(() -> {
-            Qwen4Tokenizer tok = runtime.getTokenizer();
-            if (!hasSystemPrompt) {
-                for (int id : Qwen4Tokenizer.ROLE_SYSTEM) conversationTokens.add(id);
-                conversationTokens.addAll(tok.encode("You are Qwen4, a helpful, concise AI assistant running locally on a Pixel 11 Pro."));
-                conversationTokens.add(Qwen4Tokenizer.IM_END);
-                conversationTokens.add(Qwen4Tokenizer.NL);
-                hasSystemPrompt = true;
-            }
-            for (int id : Qwen4Tokenizer.ROLE_USER) conversationTokens.add(id);
-            conversationTokens.addAll(tok.encode(text));
-            conversationTokens.add(Qwen4Tokenizer.IM_END);
-            conversationTokens.add(Qwen4Tokenizer.NL);
-            for (int id : Qwen4Tokenizer.ROLE_ASSIST) conversationTokens.add(id);
-
-            runtime.generate(new ArrayList<>(conversationTokens), 512, new Qwen4Runtime.StreamListener() {
-                @Override
-                public void onPrefill(int promptTokens, int reusedTokens, double prefillSec) {
-                    runOnUiThread(() -> {
-                        assistantBubble.meta.setText(String.format(Locale.US,
-                                "Prefilled %d tok (reused %d) in %.2fs...", promptTokens, reusedTokens, prefillSec));
-                        telemetryBar.setText(String.format(Locale.US,
-                                "Generating... · Prefill %.2fs (%d tok)", prefillSec, promptTokens));
-                    });
-                }
-
-                @Override
-                public void onTextUpdate(String fullAssistantText) {
-                    runOnUiThread(() -> {
-                        assistantBubble.body.setText(fullAssistantText);
-                        scrollToBottom();
-                    });
-                }
-
-                @Override
-                public void onDone(String fullAssistantText, List<Integer> generatedIds, Qwen4Runtime.GenStats stats) {
-                    conversationTokens.addAll(generatedIds);
-                    conversationTokens.add(Qwen4Tokenizer.IM_END);
-                    conversationTokens.add(Qwen4Tokenizer.NL);
-
-                    runOnUiThread(() -> {
-                        assistantBubble.body.setText(fullAssistantText.isEmpty() ? "(empty response)" : fullAssistantText);
-                        String metaStr = String.format(Locale.US,
-                                "%.1f tok/s · %d tok · prefill %.2fs · spec %.0f%%",
-                                stats.tokPerSec(), stats.generatedTokens, stats.prefillSec, stats.acceptPct());
-                        assistantBubble.meta.setText(metaStr);
-                        telemetryBar.setText(String.format(Locale.US,
-                                "%.1f tok/s · %d/256 hot experts · spec accept %.0f%%",
-                                stats.tokPerSec(), runtime.getHotExperts(), stats.acceptPct()));
-                        finishGenerationUi();
-                    });
-                }
-
-                @Override
-                public void onError(String message) {
-                    runOnUiThread(() -> {
-                        assistantBubble.body.setText("Error: " + message);
-                        assistantBubble.body.setTextColor(COL_RED);
-                        finishGenerationUi();
-                    });
-                }
-            });
-        });
-    }
-
-    private void finishGenerationUi() {
+    private void finishGenUi() {
         generating = false;
-        btnSend.setText("Send");
-        btnSend.setBackground(roundedBox(COL_ACCENT, COL_ACCENT, dp(22)));
+        btnSend.setText("↑");
+        btnSend.setBackground(roundedBox(COL_ACCENT, COL_ACCENT, dp(20)));
         scrollToBottom();
     }
+
+    /* ==================== UI HELPERS ==================== */
 
     private static class BubbleViews {
         LinearLayout bubble;
@@ -839,34 +1029,30 @@ public class MainActivity extends Activity {
         row.setGravity(isUser ? Gravity.END : Gravity.START);
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowLp.bottomMargin = dp(10);
+        rowLp.bottomMargin = dp(12);
 
         LinearLayout bubble = new LinearLayout(this);
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setBackground(roundedBox(
-                isUser ? COL_ACCENT_DARK : COL_CARD,
+                isUser ? COL_ACCENT_DARK : COL_SURFACE,
                 isUser ? COL_ACCENT : COL_BORDER,
-                dp(16)));
+                dp(18)));
         bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
 
         TextView body = new TextView(this);
         body.setText(text);
         body.setTextColor(isUser ? Color.WHITE : COL_TEXT);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        body.setLineSpacing(dp(2), 1.0f);
+        body.setLineSpacing(dp(3), 1.0f);
         body.setTextIsSelectable(true);
+        body.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.82f));
         bubble.addView(body);
 
         TextView meta = new TextView(this);
         meta.setTextColor(COL_TEXT_MUTED);
         meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         meta.setPadding(0, dp(4), 0, 0);
-        if (!isUser) {
-            bubble.addView(meta);
-        }
-
-        int maxW = (int) (getResources().getDisplayMetrics().widthPixels * 0.84f);
-        body.setMaxWidth(maxW);
+        if (!isUser) bubble.addView(meta);
 
         row.addView(bubble);
         chatContainer.addView(row, rowLp);
@@ -879,30 +1065,51 @@ public class MainActivity extends Activity {
         return bv;
     }
 
-    private void addSystemNotice(String msg) {
-        TextView tv = new TextView(this);
-        tv.setText(msg);
-        tv.setTextColor(COL_TEXT_MUTED);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(12), dp(8), dp(12), dp(8));
-        chatContainer.addView(tv);
-        scrollToBottom();
+    private LinearLayout makeDialogContainer() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(8));
+        return box;
     }
 
-    private void scrollToBottom() {
-        chatScroll.post(() -> chatScroll.fullScroll(ScrollView.FOCUS_DOWN));
+    private Button makeIconBtn(String glyph, int color) {
+        Button b = new Button(this);
+        b.setText(glyph);
+        b.setTextColor(color);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
+        b.setBackground(roundedBox(COL_SURFACE, COL_BORDER, dp(12)));
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(dp(40));
+        b.setMinimumWidth(dp(40));
+        b.setMinHeight(dp(40));
+        b.setMinimumHeight(dp(40));
+        return b;
     }
 
-    private Button makePillButton(String label, int bgColor, int textColor, int radiusPx) {
+    private Button makeCircleBtn(String glyph, int bg, int fg) {
+        Button b = new Button(this);
+        b.setText(glyph);
+        b.setTextColor(fg);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(roundedBox(bg, bg, dp(20)));
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        return b;
+    }
+
+    private Button makePillBtn(String label, int bg, int fg, int radiusPx) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextColor(textColor);
+        b.setTextColor(fg);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        b.setBackground(roundedBox(bgColor, bgColor, radiusPx));
-        b.setPadding(dp(12), dp(6), dp(12), dp(6));
+        b.setBackground(roundedBox(bg, bg, radiusPx));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         return b;
@@ -916,6 +1123,10 @@ public class MainActivity extends Activity {
         return d;
     }
 
+    private void scrollToBottom() {
+        chatScroll.post(() -> chatScroll.fullScroll(ScrollView.FOCUS_DOWN));
+    }
+
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
@@ -923,6 +1134,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (speechRecognizer != null) speechRecognizer.destroy();
+        if (tts != null) { tts.stop(); tts.shutdown(); }
         apiServer.stop();
         imageRuntime.cancel();
         runtime.stop();
