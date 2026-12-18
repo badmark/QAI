@@ -101,7 +101,7 @@ cp "$APK_WORK/dex/classes.dex" "$APK_WORK/classes.dex"
 
 # 6. Align & Sign
 ALIGNED_APK="$APK_WORK/aligned.apk"
-FINAL_APK="$OUT_DIR/QPixelAI-pixel11-arm64.apk"
+FINAL_APK="$OUT_DIR/QAI-P11-arm64.apk"
 "$BT_DIR/zipalign" -f -p 4 "$APK_WORK/unsigned.apk" "$ALIGNED_APK"
 
 KEYSTORE="$OUT_DIR/debug.keystore"
