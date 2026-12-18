@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
     private static final int COL_TEXT_MUTED  = 0xFF94A3B8;
 
     private final Qwen4Runtime runtime = new Qwen4Runtime();
+    private final OpenAiServer apiServer = new OpenAiServer(runtime, "Pixel 11 Pro (Tensor G6)");
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     /* Multi-turn conversation token history (Qwen4 chat template) */
@@ -50,8 +51,14 @@ public class MainActivity extends Activity {
     private volatile boolean generating = false;
 
     private TextView statusPill;
+    private Button btnApiToggle;
     private TextView telemetryBar;
     private LinearLayout setupCard;
+    private LinearLayout apiCard;
+    private EditText apiPortInput;
+    private EditText apiKeyInput;
+    private Button btnStartStopApi;
+    private TextView apiStatusText;
     private TextView setupStorageText;
     private Button btnGrantStorage;
     private TextView setupPackText;
@@ -123,9 +130,16 @@ public class MainActivity extends Activity {
         Button btnNew = makePillButton("New", COL_CARD, COL_TEXT, dp(12));
         LinearLayout.LayoutParams newLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        newLp.leftMargin = dp(8);
+        newLp.leftMargin = dp(6);
         btnNew.setOnClickListener(v -> resetConversation());
         header.addView(btnNew, newLp);
+
+        btnApiToggle = makePillButton("API", COL_CARD, COL_TEXT, dp(12));
+        LinearLayout.LayoutParams apiLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        apiLp.leftMargin = dp(6);
+        btnApiToggle.setOnClickListener(v -> toggleApiCard());
+        header.addView(btnApiToggle, apiLp);
 
         root.addView(header);
 
@@ -137,6 +151,68 @@ public class MainActivity extends Activity {
         telemetryBar.setBackgroundColor(0xFF10141D);
         telemetryBar.setPadding(dp(16), dp(7), dp(16), dp(7));
         root.addView(telemetryBar);
+
+        /* ==================== OPENAI API SERVER CARD ==================== */
+        apiCard = new LinearLayout(this);
+        apiCard.setOrientation(LinearLayout.VERTICAL);
+        apiCard.setBackground(roundedBox(COL_CARD, COL_BORDER, dp(16)));
+        apiCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        apiCard.setVisibility(View.GONE);
+        LinearLayout.LayoutParams apiCardLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        apiCardLp.setMargins(dp(14), dp(10), dp(14), dp(4));
+
+        TextView apiTitle = new TextView(this);
+        apiTitle.setText("OpenAI-Compatible API Endpoint");
+        apiTitle.setTextColor(COL_TEXT);
+        apiTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        apiTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        apiCard.addView(apiTitle);
+
+        apiStatusText = new TextView(this);
+        apiStatusText.setText("Server stopped · Leave API key blank for open access");
+        apiStatusText.setTextColor(COL_TEXT_MUTED);
+        apiStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        apiStatusText.setPadding(0, dp(4), 0, dp(10));
+        apiStatusText.setTextIsSelectable(true);
+        apiCard.addView(apiStatusText);
+
+        LinearLayout apiFields = new LinearLayout(this);
+        apiFields.setOrientation(LinearLayout.HORIZONTAL);
+
+        apiPortInput = new EditText(this);
+        apiPortInput.setText("8080");
+        apiPortInput.setHint("Port");
+        apiPortInput.setHintTextColor(0xFF64748B);
+        apiPortInput.setTextColor(COL_TEXT);
+        apiPortInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        apiPortInput.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        apiPortInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams portLp = new LinearLayout.LayoutParams(dp(84), LinearLayout.LayoutParams.WRAP_CONTENT);
+        portLp.rightMargin = dp(8);
+        apiFields.addView(apiPortInput, portLp);
+
+        apiKeyInput = new EditText(this);
+        apiKeyInput.setHint("Optional API key (blank = no auth)");
+        apiKeyInput.setHintTextColor(0xFF64748B);
+        apiKeyInput.setTextColor(COL_TEXT);
+        apiKeyInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        apiKeyInput.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        apiKeyInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+        apiFields.addView(apiKeyInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout.LayoutParams fieldsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fieldsLp.bottomMargin = dp(10);
+        apiCard.addView(apiFields, fieldsLp);
+
+        btnStartStopApi = makePillButton("Enable OpenAI API Server", COL_ACCENT, Color.WHITE, dp(10));
+        btnStartStopApi.setPadding(dp(14), dp(10), dp(14), dp(10));
+        btnStartStopApi.setOnClickListener(v -> toggleApiServer());
+        apiCard.addView(btnStartStopApi, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(apiCard, apiCardLp);
 
         /* ==================== MODEL SETUP CARD ==================== */
         setupCard = new LinearLayout(this);
@@ -312,6 +388,44 @@ public class MainActivity extends Activity {
     private void toggleSetupCard() {
         setupCard.setVisibility(setupCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
         refreshSetupStatus();
+    }
+
+    private void toggleApiCard() {
+        apiCard.setVisibility(apiCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+    }
+
+    private void toggleApiServer() {
+        if (apiServer.isRunning()) {
+            apiServer.stop();
+            btnStartStopApi.setText("Enable OpenAI API Server");
+            btnStartStopApi.setBackground(roundedBox(COL_ACCENT, COL_ACCENT, dp(10)));
+            btnApiToggle.setText("API");
+            btnApiToggle.setTextColor(COL_TEXT);
+            btnApiToggle.setBackground(roundedBox(COL_CARD, COL_BORDER, dp(12)));
+            apiStatusText.setText("Server stopped · Leave API key blank for open access");
+            apiStatusText.setTextColor(COL_TEXT_MUTED);
+        } else {
+            int port = 8080;
+            try { port = Integer.parseInt(apiPortInput.getText().toString().trim()); } catch (Exception ignored) {}
+            String key = apiKeyInput.getText().toString().trim();
+            try {
+                apiServer.start(port, key);
+                String ip = OpenAiServer.getLocalIpAddress();
+                String authInfo = key.isEmpty() ? "No API key required (open)" : "Bearer API key enabled";
+                btnStartStopApi.setText("Stop API Server");
+                btnStartStopApi.setBackground(roundedBox(COL_RED, COL_RED, dp(10)));
+                btnApiToggle.setText("API ●");
+                btnApiToggle.setTextColor(COL_GREEN);
+                btnApiToggle.setBackground(roundedBox(0xFF102A22, COL_GREEN, dp(12)));
+                apiStatusText.setText(String.format(Locale.US,
+                        "✓ Running at http://%s:%d/v1\n%s · Endpoints: /v1/chat/completions, /v1/models, /health",
+                        ip, apiServer.getPort(), authInfo));
+                apiStatusText.setTextColor(COL_GREEN);
+            } catch (Exception e) {
+                apiStatusText.setText("Failed to start server: " + e.getMessage());
+                apiStatusText.setTextColor(COL_RED);
+            }
+        }
     }
 
     private void setStatus(String label, int fg, int bg) {
@@ -563,6 +677,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        apiServer.stop();
         runtime.stop();
         executor.shutdownNow();
     }

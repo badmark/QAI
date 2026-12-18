@@ -1,0 +1,440 @@
+package com.qpixelai.app;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Lightweight zero-dependency OpenAI-compatible HTTP/1.1 API server.
+ * Supports:
+ *   - GET  /health
+ *   - GET  /v1/models
+ *   - POST /v1/chat/completions (both streaming SSE and non-streaming JSON)
+ *   - Optional API key authentication (open access when apiKey is empty)
+ */
+public class OpenAiServer {
+    public static final String MODEL_ID = "qwen4-35b-a3b";
+
+    private final Qwen4Runtime runtime;
+    private final String deviceLabel;
+    private ServerSocket serverSocket;
+    private ExecutorService clientPool;
+    private Thread acceptThread;
+    private volatile boolean running = false;
+    private volatile int port = 8080;
+    private volatile String apiKey = "";
+
+    public OpenAiServer(Qwen4Runtime runtime, String deviceLabel) {
+        this.runtime = runtime;
+        this.deviceLabel = deviceLabel;
+    }
+
+    public boolean isRunning() {
+        return running;
+    }
+
+    public int getPort() {
+        return port;
+    }
+
+    public boolean isAuthEnabled() {
+        return apiKey != null && !apiKey.isEmpty();
+    }
+
+    public synchronized void start(int bindPort, String optionalApiKey) throws Exception {
+        stop();
+        this.port = (bindPort > 0 && bindPort < 65536) ? bindPort : 8080;
+        this.apiKey = (optionalApiKey != null) ? optionalApiKey.trim() : "";
+
+        serverSocket = new ServerSocket(this.port);
+        serverSocket.setReuseAddress(true);
+        clientPool = Executors.newCachedThreadPool();
+        running = true;
+
+        acceptThread = new Thread(() -> {
+            while (running) {
+                try {
+                    Socket sock = serverSocket.accept();
+                    clientPool.execute(() -> handleClient(sock));
+                } catch (Exception ignored) {
+                    if (!running) break;
+                }
+            }
+        }, "qpixel-openai-accept");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+    }
+
+    public synchronized void stop() {
+        running = false;
+        try { if (serverSocket != null) serverSocket.close(); } catch (Exception ignored) {}
+        serverSocket = null;
+        if (clientPool != null) {
+            clientPool.shutdownNow();
+            clientPool = null;
+        }
+    }
+
+    public static String getLocalIpAddress() {
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            for (NetworkInterface nif : Collections.list(ifaces)) {
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "127.0.0.1";
+    }
+
+    private void handleClient(Socket sock) {
+        try (Socket s = sock) {
+            s.setSoTimeout(300000);
+            InputStream rawIn = new BufferedInputStream(s.getInputStream());
+            OutputStream out = s.getOutputStream();
+
+            /* Read HTTP request headers */
+            ByteArrayOutputStream hdrBuf = new ByteArrayOutputStream(1024);
+            int prev = -1, cur, crlfCount = 0;
+            while ((cur = rawIn.read()) != -1) {
+                hdrBuf.write(cur);
+                if (prev == '\r' && cur == '\n') {
+                    crlfCount++;
+                    if (crlfCount == 2) break;
+                } else if (cur != '\r') {
+                    crlfCount = 0;
+                }
+                prev = cur;
+                if (hdrBuf.size() > 65536) {
+                    sendJson(out, 431, "{\"error\":{\"message\":\"Headers too large\"}}");
+                    return;
+                }
+            }
+            if (hdrBuf.size() == 0) return;
+
+            String hdrStr = new String(hdrBuf.toByteArray(), StandardCharsets.UTF_8);
+            String[] lines = hdrStr.split("\r\n");
+            if (lines.length == 0) return;
+            String[] reqLine = lines[0].split(" ");
+            if (reqLine.length < 2) return;
+
+            String method = reqLine[0].toUpperCase(Locale.US);
+            String path = reqLine[1];
+            int qIdx = path.indexOf('?');
+            if (qIdx >= 0) path = path.substring(0, qIdx);
+
+            Map<String, String> headers = new HashMap<>();
+            for (int i = 1; i < lines.length; i++) {
+                int colon = lines[i].indexOf(':');
+                if (colon > 0) {
+                    headers.put(lines[i].substring(0, colon).trim().toLowerCase(Locale.US),
+                            lines[i].substring(colon + 1).trim());
+                }
+            }
+
+            if ("OPTIONS".equals(method)) {
+                String resp = "HTTP/1.1 204 No Content\r\n"
+                        + corsHeaders()
+                        + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+                out.write(resp.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                return;
+            }
+
+            /* Health check is always open */
+            if ("GET".equals(method) && "/health".equals(path)) {
+                JSONObject h = new JSONObject();
+                h.put("status", "ok");
+                h.put("device", deviceLabel);
+                h.put("model", MODEL_ID);
+                h.put("model_loaded", runtime.isReady());
+                h.put("auth_required", isAuthEnabled());
+                sendJson(out, 200, h.toString());
+                return;
+            }
+
+            /* Optional Bearer API key check for /v1/* endpoints */
+            if (isAuthEnabled()) {
+                String auth = headers.get("authorization");
+                String expected = "Bearer " + apiKey;
+                if (auth == null || !auth.equals(expected)) {
+                    sendJson(out, 401,
+                            "{\"error\":{\"message\":\"Invalid or missing API key. Pass Authorization: Bearer <key>.\",\"type\":\"authentication_error\"}}");
+                    return;
+                }
+            }
+
+            if ("GET".equals(method) && ("/v1/models".equals(path) || "/models".equals(path))) {
+                JSONObject modelObj = new JSONObject();
+                modelObj.put("id", MODEL_ID);
+                modelObj.put("object", "model");
+                modelObj.put("created", System.currentTimeMillis() / 1000L);
+                modelObj.put("owned_by", "qpixelai-local");
+                JSONArray data = new JSONArray();
+                data.put(modelObj);
+                JSONObject resp = new JSONObject();
+                resp.put("object", "list");
+                resp.put("data", data);
+                sendJson(out, 200, resp.toString());
+                return;
+            }
+
+            if ("POST".equals(method) && ("/v1/chat/completions".equals(path) || "/chat/completions".equals(path))) {
+                int contentLen = 0;
+                try {
+                    if (headers.containsKey("content-length")) {
+                        contentLen = Integer.parseInt(headers.get("content-length"));
+                    }
+                } catch (Exception ignored) {}
+
+                if (contentLen <= 0 || contentLen > 4 * 1024 * 1024) {
+                    sendJson(out, 400, "{\"error\":{\"message\":\"Invalid Content-Length\"}}");
+                    return;
+                }
+
+                byte[] bodyBytes = new byte[contentLen];
+                int readTotal = 0;
+                while (readTotal < contentLen) {
+                    int n = rawIn.read(bodyBytes, readTotal, contentLen - readTotal);
+                    if (n < 0) break;
+                    readTotal += n;
+                }
+                String bodyStr = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
+                handleChatCompletions(out, bodyStr);
+                return;
+            }
+
+            sendJson(out, 404, "{\"error\":{\"message\":\"Not found: " + path + "\"}}");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void handleChatCompletions(OutputStream out, String bodyStr) throws Exception {
+        if (!runtime.isReady()) {
+            sendJson(out, 503,
+                    "{\"error\":{\"message\":\"Qwen4-35B-A3B is not loaded yet. Tap 'Load Qwen4-35B-A3B' in the app first.\"}}");
+            return;
+        }
+
+        JSONObject req;
+        try {
+            req = new JSONObject(bodyStr);
+        } catch (Exception e) {
+            sendJson(out, 400, "{\"error\":{\"message\":\"Invalid JSON body\"}}");
+            return;
+        }
+
+        String reqModel = req.optString("model", MODEL_ID);
+        int maxTokens = req.optInt("max_tokens", 512);
+        if (maxTokens < 1) maxTokens = 1;
+        if (maxTokens > 2048) maxTokens = 2048;
+        boolean stream = req.optBoolean("stream", false);
+
+        JSONArray messages = req.optJSONArray("messages");
+        if (messages == null || messages.length() == 0) {
+            sendJson(out, 400, "{\"error\":{\"message\":\"'messages' array is required\"}}");
+            return;
+        }
+
+        Qwen4Tokenizer tok = runtime.getTokenizer();
+        List<Integer> promptIds = new ArrayList<>();
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject msg = messages.getJSONObject(i);
+            String role = msg.optString("role", "user");
+            String content = msg.optString("content", "");
+            if ("system".equals(role)) {
+                for (int id : Qwen4Tokenizer.ROLE_SYSTEM) promptIds.add(id);
+            } else if ("assistant".equals(role)) {
+                for (int id : Qwen4Tokenizer.ROLE_ASSIST) promptIds.add(id);
+            } else {
+                for (int id : Qwen4Tokenizer.ROLE_USER) promptIds.add(id);
+            }
+            promptIds.addAll(tok.encode(content));
+            promptIds.add(Qwen4Tokenizer.IM_END);
+            promptIds.add(Qwen4Tokenizer.NL);
+        }
+        for (int id : Qwen4Tokenizer.ROLE_ASSIST) promptIds.add(id);
+
+        final String compId = "chatcmpl-" + System.currentTimeMillis();
+        final long created = System.currentTimeMillis() / 1000L;
+
+        synchronized (runtime) {
+            if (stream) {
+                String hdr = "HTTP/1.1 200 OK\r\n"
+                        + corsHeaders()
+                        + "Content-Type: text/event-stream; charset=utf-8\r\n"
+                        + "Cache-Control: no-cache\r\n"
+                        + "Connection: close\r\n\r\n";
+                out.write(hdr.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+
+                final String[] prevText = new String[] { "" };
+                runtime.generate(promptIds, maxTokens, new Qwen4Runtime.StreamListener() {
+                    @Override
+                    public void onPrefill(int promptTokens, int reusedTokens, double prefillSec) {}
+
+                    @Override
+                    public void onTextUpdate(String fullAssistantText) {
+                        if (fullAssistantText.length() > prevText[0].length()) {
+                            String delta = fullAssistantText.substring(prevText[0].length());
+                            prevText[0] = fullAssistantText;
+                            try {
+                                writeSseChunk(out, compId, created, reqModel, delta, null);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+
+                    @Override
+                    public void onDone(String fullAssistantText, List<Integer> generatedIds, Qwen4Runtime.GenStats stats) {
+                        try {
+                            if (fullAssistantText.length() > prevText[0].length()) {
+                                writeSseChunk(out, compId, created, reqModel,
+                                        fullAssistantText.substring(prevText[0].length()), null);
+                            }
+                            writeSseChunk(out, compId, created, reqModel, null, "stop");
+                            out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                            out.flush();
+                        } catch (Exception ignored) {}
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        try {
+                            writeSseChunk(out, compId, created, reqModel, "\n[Error: " + message + "]", "stop");
+                            out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                            out.flush();
+                        } catch (Exception ignored) {}
+                    }
+                });
+            } else {
+                final String[] finalText = new String[] { "" };
+                final Qwen4Runtime.GenStats[] finalStats = new Qwen4Runtime.GenStats[1];
+                final String[] errMsg = new String[] { null };
+
+                runtime.generate(promptIds, maxTokens, new Qwen4Runtime.StreamListener() {
+                    @Override
+                    public void onPrefill(int promptTokens, int reusedTokens, double prefillSec) {}
+
+                    @Override
+                    public void onTextUpdate(String fullAssistantText) {}
+
+                    @Override
+                    public void onDone(String fullAssistantText, List<Integer> generatedIds, Qwen4Runtime.GenStats stats) {
+                        finalText[0] = fullAssistantText;
+                        finalStats[0] = stats;
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        errMsg[0] = message;
+                    }
+                });
+
+                if (errMsg[0] != null) {
+                    sendJson(out, 500, "{\"error\":{\"message\":" + JSONObject.quote(errMsg[0]) + "}}");
+                    return;
+                }
+
+                JSONObject msg = new JSONObject();
+                msg.put("role", "assistant");
+                msg.put("content", finalText[0]);
+
+                JSONObject choice = new JSONObject();
+                choice.put("index", 0);
+                choice.put("message", msg);
+                choice.put("finish_reason", "stop");
+
+                JSONArray choices = new JSONArray();
+                choices.put(choice);
+
+                JSONObject usage = new JSONObject();
+                int pTok = (finalStats[0] != null) ? finalStats[0].promptTokens : promptIds.size();
+                int cTok = (finalStats[0] != null) ? finalStats[0].generatedTokens : 0;
+                usage.put("prompt_tokens", pTok);
+                usage.put("completion_tokens", cTok);
+                usage.put("total_tokens", pTok + cTok);
+
+                JSONObject resp = new JSONObject();
+                resp.put("id", compId);
+                resp.put("object", "chat.completion");
+                resp.put("created", created);
+                resp.put("model", reqModel);
+                resp.put("choices", choices);
+                resp.put("usage", usage);
+
+                sendJson(out, 200, resp.toString());
+            }
+        }
+    }
+
+    private void writeSseChunk(OutputStream out, String id, long created, String model,
+                               String contentDelta, String finishReason) throws Exception {
+        JSONObject delta = new JSONObject();
+        if (contentDelta != null) delta.put("content", contentDelta);
+
+        JSONObject choice = new JSONObject();
+        choice.put("index", 0);
+        choice.put("delta", delta);
+        choice.put("finish_reason", finishReason != null ? finishReason : JSONObject.NULL);
+
+        JSONArray choices = new JSONArray();
+        choices.put(choice);
+
+        JSONObject chunk = new JSONObject();
+        chunk.put("id", id);
+        chunk.put("object", "chat.completion.chunk");
+        chunk.put("created", created);
+        chunk.put("model", model);
+        chunk.put("choices", choices);
+
+        String payload = "data: " + chunk.toString() + "\n\n";
+        out.write(payload.getBytes(StandardCharsets.UTF_8));
+        out.flush();
+    }
+
+    private void sendJson(OutputStream out, int code, String json) throws Exception {
+        byte[] body = json.getBytes(StandardCharsets.UTF_8);
+        String statusText = (code == 200) ? "OK"
+                : (code == 400) ? "Bad Request"
+                : (code == 401) ? "Unauthorized"
+                : (code == 404) ? "Not Found"
+                : (code == 503) ? "Service Unavailable" : "Error";
+        String hdr = "HTTP/1.1 " + code + " " + statusText + "\r\n"
+                + corsHeaders()
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + body.length + "\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(hdr.getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
+    }
+
+    private String corsHeaders() {
+        return "Access-Control-Allow-Origin: *\r\n"
+                + "Access-Control-Allow-Headers: Authorization, Content-Type\r\n"
+                + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
+    }
+}

@@ -4,6 +4,9 @@
     <!-- Required to mmap/read the 24 GB Qwen4-35B-A3B model pack from /sdcard/Download/QPixelAI/qwen4-pack -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <!-- Required for the built-in OpenAI-compatible HTTP API endpoint -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="false"
