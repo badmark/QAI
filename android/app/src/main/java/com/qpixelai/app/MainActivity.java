@@ -2,6 +2,8 @@ package com.qpixelai.app;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -17,11 +19,13 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -42,19 +46,30 @@ public class MainActivity extends Activity {
     private static final int COL_TEXT_MUTED  = 0xFF94A3B8;
 
     private final Qwen4Runtime runtime = new Qwen4Runtime();
-    private final OpenAiServer apiServer = new OpenAiServer(runtime, "Pixel 11 Pro (Tensor G6)");
+    private final ImageGenRuntime imageRuntime = new ImageGenRuntime();
+    private OpenAiServer apiServer;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService imageExecutor = Executors.newSingleThreadExecutor();
 
     /* Multi-turn conversation token history (Qwen4 chat template) */
     private final List<Integer> conversationTokens = new ArrayList<>();
     private boolean hasSystemPrompt = false;
     private volatile boolean generating = false;
+    private volatile boolean downloadingModel = false;
 
     private TextView statusPill;
     private Button btnApiToggle;
+    private Button btnImgToggle;
     private TextView telemetryBar;
     private LinearLayout setupCard;
     private LinearLayout apiCard;
+    private LinearLayout imgCard;
+    private TextView imgStatusText;
+    private ProgressBar imgDownloadProgress;
+    private Button btnDlSdxs;
+    private Button btnDlTurbo;
+    private EditText imgPromptInput;
+    private Button btnGenImg;
     private EditText apiPortInput;
     private EditText apiKeyInput;
     private Button btnStartStopApi;
@@ -73,6 +88,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        apiServer = new OpenAiServer(getApplicationContext(), runtime, imageRuntime, "Pixel 11 Pro (Tensor G6)");
 
         Window w = getWindow();
         w.setStatusBarColor(COL_BG);
@@ -140,6 +156,13 @@ public class MainActivity extends Activity {
         apiLp.leftMargin = dp(6);
         btnApiToggle.setOnClickListener(v -> toggleApiCard());
         header.addView(btnApiToggle, apiLp);
+
+        btnImgToggle = makePillButton("Img", COL_CARD, COL_TEXT, dp(12));
+        LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        imgLp.leftMargin = dp(6);
+        btnImgToggle.setOnClickListener(v -> toggleImgCard());
+        header.addView(btnImgToggle, imgLp);
 
         root.addView(header);
 
@@ -213,6 +236,84 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         root.addView(apiCard, apiCardLp);
+
+        /* ==================== IMAGE GENERATION CARD ==================== */
+        imgCard = new LinearLayout(this);
+        imgCard.setOrientation(LinearLayout.VERTICAL);
+        imgCard.setBackground(roundedBox(COL_CARD, COL_BORDER, dp(16)));
+        imgCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        imgCard.setVisibility(View.GONE);
+        LinearLayout.LayoutParams imgCardLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        imgCardLp.setMargins(dp(14), dp(10), dp(14), dp(4));
+
+        TextView imgTitle = new TextView(this);
+        imgTitle.setText("On-Device Image Generation (CPU)");
+        imgTitle.setTextColor(COL_TEXT);
+        imgTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        imgTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        imgCard.addView(imgTitle);
+
+        imgStatusText = new TextView(this);
+        imgStatusText.setText("Checking installed diffusion models...");
+        imgStatusText.setTextColor(COL_TEXT_MUTED);
+        imgStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        imgStatusText.setPadding(0, dp(4), 0, dp(8));
+        imgCard.addView(imgStatusText);
+
+        imgDownloadProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        imgDownloadProgress.setMax(100);
+        imgDownloadProgress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams dlProgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        dlProgLp.bottomMargin = dp(8);
+        imgCard.addView(imgDownloadProgress, dlProgLp);
+
+        LinearLayout dlRow = new LinearLayout(this);
+        dlRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnDlSdxs = makePillButton("SDXS-512 (683MB·1-step)", COL_ACCENT_DARK, Color.WHITE, dp(10));
+        btnDlSdxs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnDlSdxs.setOnClickListener(v -> startModelDownload(ImageGenRuntime.SDXS_URL, ImageGenRuntime.SDXS_FILENAME));
+        LinearLayout.LayoutParams dl1Lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dl1Lp.rightMargin = dp(6);
+        dlRow.addView(btnDlSdxs, dl1Lp);
+
+        btnDlTurbo = makePillButton("SD-Turbo (1.8GB·4-step)", COL_SURFACE, COL_TEXT, dp(10));
+        btnDlTurbo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnDlTurbo.setOnClickListener(v -> startModelDownload(ImageGenRuntime.SDTURBO_URL, ImageGenRuntime.SDTURBO_FILENAME));
+        dlRow.addView(btnDlTurbo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout.LayoutParams dlRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dlRowLp.bottomMargin = dp(10);
+        imgCard.addView(dlRow, dlRowLp);
+
+        LinearLayout imgInputRow = new LinearLayout(this);
+        imgInputRow.setOrientation(LinearLayout.HORIZONTAL);
+        imgPromptInput = new EditText(this);
+        imgPromptInput.setHint("Describe an image (or use /imagine in chat)...");
+        imgPromptInput.setHintTextColor(0xFF64748B);
+        imgPromptInput.setTextColor(COL_TEXT);
+        imgPromptInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        imgPromptInput.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        imgPromptInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams imgInLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        imgInLp.rightMargin = dp(8);
+        imgInputRow.addView(imgPromptInput, imgInLp);
+
+        btnGenImg = makePillButton("Generate", COL_ACCENT, Color.WHITE, dp(10));
+        btnGenImg.setOnClickListener(v -> {
+            String p = imgPromptInput.getText().toString().trim();
+            if (!p.isEmpty()) {
+                imgPromptInput.setText("");
+                imgCard.setVisibility(View.GONE);
+                runImageGeneration(p);
+            }
+        });
+        imgInputRow.addView(btnGenImg);
+        imgCard.addView(imgInputRow);
+
+        root.addView(imgCard, imgCardLp);
 
         /* ==================== MODEL SETUP CARD ==================== */
         setupCard = new LinearLayout(this);
@@ -394,6 +495,142 @@ public class MainActivity extends Activity {
         apiCard.setVisibility(apiCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
     }
 
+    private void toggleImgCard() {
+        imgCard.setVisibility(imgCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+        refreshImageModelStatus();
+    }
+
+    private void refreshImageModelStatus() {
+        File f = ImageGenRuntime.findInstalledModel();
+        if (f != null) {
+            int steps = ImageGenRuntime.defaultStepsFor(f);
+            imgStatusText.setText(String.format(Locale.US,
+                    "✓ Ready: %s (%.0f MB · %d step%s · 512×512)\nTip: Type '/imagine <prompt>' in chat or generate below",
+                    f.getName(), f.length() / 1e6, steps, steps > 1 ? "s" : ""));
+            imgStatusText.setTextColor(COL_GREEN);
+            btnImgToggle.setTextColor(COL_GREEN);
+            btnGenImg.setEnabled(true);
+            btnGenImg.setAlpha(1.0f);
+        } else {
+            imgStatusText.setText("No diffusion model found. Tap below to download a fast CPU model (~2-10s/image):");
+            imgStatusText.setTextColor(COL_AMBER);
+            btnGenImg.setEnabled(false);
+            btnGenImg.setAlpha(0.45f);
+        }
+    }
+
+    private void startModelDownload(String url, String filename) {
+        if (downloadingModel) return;
+        if (!hasAllFilesAccess()) {
+            requestAllFilesPermission();
+            return;
+        }
+        downloadingModel = true;
+        btnDlSdxs.setEnabled(false);
+        btnDlTurbo.setEnabled(false);
+        imgDownloadProgress.setVisibility(View.VISIBLE);
+        imgDownloadProgress.setProgress(0);
+        imgStatusText.setText("Downloading " + filename + "...");
+        imgStatusText.setTextColor(COL_AMBER);
+
+        imageExecutor.execute(() -> ImageGenRuntime.downloadModel(
+                url, filename, ImageGenRuntime.DEFAULT_MODELS_DIR, new ImageGenRuntime.DownloadListener() {
+                    @Override
+                    public void onProgress(long dl, long tot) {
+                        runOnUiThread(() -> {
+                            if (tot > 0) {
+                                int pct = (int) ((100L * dl) / tot);
+                                imgDownloadProgress.setProgress(pct);
+                                imgStatusText.setText(String.format(Locale.US,
+                                        "Downloading %s: %.1f / %.1f MB (%d%%)",
+                                        filename, dl / 1e6, tot / 1e6, pct));
+                            } else {
+                                imgStatusText.setText(String.format(Locale.US,
+                                        "Downloading %s: %.1f MB...", filename, dl / 1e6));
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onComplete(File modelFile) {
+                        runOnUiThread(() -> {
+                            downloadingModel = false;
+                            btnDlSdxs.setEnabled(true);
+                            btnDlTurbo.setEnabled(true);
+                            imgDownloadProgress.setVisibility(View.GONE);
+                            refreshImageModelStatus();
+                            addSystemNotice("Downloaded " + modelFile.getName() + "! Type '/imagine <prompt>' to generate images.");
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        runOnUiThread(() -> {
+                            downloadingModel = false;
+                            btnDlSdxs.setEnabled(true);
+                            btnDlTurbo.setEnabled(true);
+                            imgDownloadProgress.setVisibility(View.GONE);
+                            imgStatusText.setText("✗ " + message);
+                            imgStatusText.setTextColor(COL_RED);
+                        });
+                    }
+                }));
+    }
+
+    private void runImageGeneration(String prompt) {
+        File model = ImageGenRuntime.findInstalledModel();
+        if (model == null) {
+            imgCard.setVisibility(View.VISIBLE);
+            refreshImageModelStatus();
+            addSystemNotice("Download SDXS-512 (683 MB) or SD-Turbo (1.85 GB) in the Img panel first.");
+            return;
+        }
+        addBubble("/imagine " + prompt, true);
+        final BubbleViews statusBubble = addBubble("Generating 512×512 image on CPU...", false);
+        statusBubble.meta.setText(model.getName());
+
+        imageExecutor.execute(() -> imageRuntime.generate(
+                getApplicationContext(), model, prompt, 512, 512, 0, new ImageGenRuntime.GenListener() {
+                    @Override
+                    public void onProgress(String statusLine) {
+                        runOnUiThread(() -> statusBubble.meta.setText(statusLine));
+                    }
+
+                    @Override
+                    public void onComplete(File imageFile, double elapsedSec, int steps, int width, int height) {
+                        Bitmap bmp = BitmapFactory.decodeFile(imageFile.getAbsolutePath());
+                        runOnUiThread(() -> {
+                            statusBubble.body.setText(prompt);
+                            if (bmp != null) {
+                                ImageView iv = new ImageView(MainActivity.this);
+                                iv.setImageBitmap(bmp);
+                                iv.setAdjustViewBounds(true);
+                                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                                LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                                        dp(260), dp(260));
+                                ivLp.topMargin = dp(8);
+                                statusBubble.bubble.addView(iv, 1, ivLp);
+                            }
+                            statusBubble.meta.setText(String.format(Locale.US,
+                                    "%d×%d · %d step%s · %.1fs · Saved to Pictures/QAI/%s",
+                                    width, height, steps, steps > 1 ? "s" : "", elapsedSec, imageFile.getName()));
+                            telemetryBar.setText(String.format(Locale.US,
+                                    "Generated %d×%d image in %.1fs (%s)", width, height, elapsedSec, model.getName()));
+                            scrollToBottom();
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        runOnUiThread(() -> {
+                            statusBubble.body.setText("Image Error: " + message);
+                            statusBubble.body.setTextColor(COL_RED);
+                            scrollToBottom();
+                        });
+                    }
+                }));
+    }
+
     private void toggleApiServer() {
         if (apiServer.isRunning()) {
             apiServer.stop();
@@ -497,6 +734,13 @@ public class MainActivity extends Activity {
         String text = promptInput.getText().toString().trim();
         if (text.isEmpty()) return;
 
+        if (text.startsWith("/imagine ") || text.startsWith("/img ")) {
+            String imgPrompt = text.substring(text.indexOf(' ') + 1).trim();
+            promptInput.setText("");
+            if (!imgPrompt.isEmpty()) runImageGeneration(imgPrompt);
+            return;
+        }
+
         if (!runtime.isReady()) {
             setupCard.setVisibility(View.VISIBLE);
             addSystemNotice("Tap 'Load Qwen4-35B-A3B' above first so the model is loaded into RAM.");
@@ -584,6 +828,7 @@ public class MainActivity extends Activity {
     }
 
     private static class BubbleViews {
+        LinearLayout bubble;
         TextView body;
         TextView meta;
     }
@@ -628,6 +873,7 @@ public class MainActivity extends Activity {
         scrollToBottom();
 
         BubbleViews bv = new BubbleViews();
+        bv.bubble = bubble;
         bv.body = body;
         bv.meta = meta;
         return bv;
@@ -678,7 +924,9 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         apiServer.stop();
+        imageRuntime.cancel();
         runtime.stop();
         executor.shutdownNow();
+        imageExecutor.shutdownNow();
     }
 }

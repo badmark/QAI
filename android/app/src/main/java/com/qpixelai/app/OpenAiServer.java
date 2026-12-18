@@ -1,10 +1,15 @@
 package com.qpixelai.app;
 
+import android.content.Context;
+import android.util.Base64;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Inet4Address;
@@ -34,7 +39,9 @@ import java.util.concurrent.Executors;
 public class OpenAiServer {
     public static final String MODEL_ID = "qwen4-35b-a3b";
 
+    private final Context appContext;
     private final Qwen4Runtime runtime;
+    private final ImageGenRuntime imageRuntime;
     private final String deviceLabel;
     private ServerSocket serverSocket;
     private ExecutorService clientPool;
@@ -43,8 +50,10 @@ public class OpenAiServer {
     private volatile int port = 8080;
     private volatile String apiKey = "";
 
-    public OpenAiServer(Qwen4Runtime runtime, String deviceLabel) {
+    public OpenAiServer(Context appContext, Qwen4Runtime runtime, ImageGenRuntime imageRuntime, String deviceLabel) {
+        this.appContext = appContext;
         this.runtime = runtime;
+        this.imageRuntime = imageRuntime;
         this.deviceLabel = deviceLabel;
     }
 
@@ -202,7 +211,8 @@ public class OpenAiServer {
                 return;
             }
 
-            if ("POST".equals(method) && ("/v1/chat/completions".equals(path) || "/chat/completions".equals(path))) {
+            if ("POST".equals(method) && ("/v1/chat/completions".equals(path) || "/chat/completions".equals(path)
+                    || "/v1/images/generations".equals(path) || "/images/generations".equals(path))) {
                 int contentLen = 0;
                 try {
                     if (headers.containsKey("content-length")) {
@@ -223,13 +233,89 @@ public class OpenAiServer {
                     readTotal += n;
                 }
                 String bodyStr = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
-                handleChatCompletions(out, bodyStr);
+                if (path.contains("/images/generations")) {
+                    handleImageGeneration(out, bodyStr);
+                } else {
+                    handleChatCompletions(out, bodyStr);
+                }
                 return;
             }
 
             sendJson(out, 404, "{\"error\":{\"message\":\"Not found: " + path + "\"}}");
         } catch (Exception ignored) {
         }
+    }
+
+    private void handleImageGeneration(OutputStream out, String bodyStr) throws Exception {
+        File modelFile = ImageGenRuntime.findInstalledModel();
+        if (modelFile == null) {
+            sendJson(out, 503,
+                    "{\"error\":{\"message\":\"No image generation model installed. Open the Img tab in the app to download SDXS-512 or SD-Turbo.\"}}");
+            return;
+        }
+
+        JSONObject req;
+        try {
+            req = new JSONObject(bodyStr);
+        } catch (Exception e) {
+            sendJson(out, 400, "{\"error\":{\"message\":\"Invalid JSON body\"}}");
+            return;
+        }
+
+        String prompt = req.optString("prompt", "").trim();
+        if (prompt.isEmpty()) {
+            sendJson(out, 400, "{\"error\":{\"message\":\"'prompt' is required\"}}");
+            return;
+        }
+
+        int width = 512, height = 512;
+        String size = req.optString("size", "512x512");
+        if (size.contains("x")) {
+            try {
+                String[] wh = size.split("x");
+                width = Math.max(256, Math.min(768, Integer.parseInt(wh[0].trim())));
+                height = Math.max(256, Math.min(768, Integer.parseInt(wh[1].trim())));
+            } catch (Exception ignored) {}
+        }
+        int steps = req.optInt("steps", 0);
+
+        final File[] outFile = new File[1];
+        final String[] errMsg = new String[1];
+
+        synchronized (imageRuntime) {
+            imageRuntime.generate(appContext, modelFile, prompt, width, height, steps,
+                    new ImageGenRuntime.GenListener() {
+                        @Override public void onProgress(String statusLine) {}
+                        @Override public void onComplete(File f, double elapsed, int s, int w, int h) { outFile[0] = f; }
+                        @Override public void onError(String message) { errMsg[0] = message; }
+                    });
+        }
+
+        if (errMsg[0] != null || outFile[0] == null) {
+            sendJson(out, 500, "{\"error\":{\"message\":" + JSONObject.quote(errMsg[0] != null ? errMsg[0] : "Generation failed") + "}}");
+            return;
+        }
+
+        byte[] pngBytes;
+        try (FileInputStream fis = new FileInputStream(outFile[0]);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream((int) outFile[0].length())) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            pngBytes = bos.toByteArray();
+        }
+
+        JSONObject item = new JSONObject();
+        item.put("b64_json", Base64.encodeToString(pngBytes, Base64.NO_WRAP));
+        item.put("revised_prompt", prompt);
+
+        JSONArray data = new JSONArray();
+        data.put(item);
+
+        JSONObject resp = new JSONObject();
+        resp.put("created", System.currentTimeMillis() / 1000L);
+        resp.put("data", data);
+        sendJson(out, 200, resp.toString());
     }
 
     private void handleChatCompletions(OutputStream out, String bodyStr) throws Exception {

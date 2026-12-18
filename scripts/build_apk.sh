@@ -35,12 +35,17 @@ fi
 rm -rf "$APK_WORK"
 mkdir -p "$OUT_DIR/lib/arm64-v8a" "$APK_WORK/gen" "$APK_WORK/classes" "$APK_WORK/dex" "$ROOT_DIR/android/app/src/main/assets"
 
-# 1. Stage real Qwen4-35B-A3B engine binary & BPE vocab
+# 1. Stage real Qwen4-35B-A3B engine binary, stable-diffusion.cpp binary & BPE vocab
 NORD_SRC="/home/mark/tmp/qwen4-pack/nord-r13"
+SD_SRC="$ROOT_DIR/build/sd-android-arm64/bin/sd-cli"
 VOCAB_SRC="/home/mark/tmp/qwen4-phone/phone/chat/vocab.json.gz"
 if [ -f "$NORD_SRC" ]; then
     cp "$NORD_SRC" "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
     chmod 755 "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
+fi
+if [ -f "$SD_SRC" ]; then
+    cp "$SD_SRC" "$OUT_DIR/lib/arm64-v8a/libqai_sd.so"
+    chmod 755 "$OUT_DIR/lib/arm64-v8a/libqai_sd.so"
 fi
 if [ -f "$VOCAB_SRC" ]; then
     cp "$VOCAB_SRC" "$ROOT_DIR/android/app/src/main/assets/qwen4_vocab.json.gz"
@@ -88,6 +93,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QPixelEngine.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/OpenAiServer.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/MainActivity.java"
 
@@ -97,7 +103,9 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
 # 5. Package classes.dex + ARM64 native libraries into APK
 cp "$APK_WORK/dex/classes.dex" "$APK_WORK/classes.dex"
 (cd "$APK_WORK" && zip -q -u unsigned.apk classes.dex)
-(cd "$OUT_DIR" && zip -q -0 -u "$APK_WORK/unsigned.apk" lib/arm64-v8a/libqpixel_jni.so lib/arm64-v8a/libqwen4_nord.so)
+SO_LIST="lib/arm64-v8a/libqpixel_jni.so lib/arm64-v8a/libqwen4_nord.so"
+[ -f "$OUT_DIR/lib/arm64-v8a/libqai_sd.so" ] && SO_LIST="$SO_LIST lib/arm64-v8a/libqai_sd.so"
+(cd "$OUT_DIR" && zip -q -0 -u "$APK_WORK/unsigned.apk" $SO_LIST)
 
 # 6. Align & Sign
 ALIGNED_APK="$APK_WORK/aligned.apk"
