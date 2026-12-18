@@ -1,0 +1,76 @@
+plugins {
+    id 'com.android.application'
+}
+
+def sdkDirPath = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: "/opt/android-sdk"
+def detectedNdkVersion = null
+def ndkBase = new File(sdkDirPath, "ndk")
+if (ndkBase.isDirectory()) {
+    def versions = ndkBase.listFiles()?.findAll { it.isDirectory() }?.collect { it.name }?.sort()
+    if (versions && !versions.isEmpty()) {
+        detectedNdkVersion = versions.last()
+    }
+}
+
+def detectedCmakeVersion = "3.22.1"
+def cmakeBase = new File(sdkDirPath, "cmake")
+if (cmakeBase.isDirectory()) {
+    def cversions = cmakeBase.listFiles()?.findAll { it.isDirectory() }?.collect { it.name }?.sort()
+    if (cversions && !cversions.isEmpty()) {
+        detectedCmakeVersion = cversions.last()
+    }
+}
+
+android {
+    namespace 'com.qpixelai.app'
+    compileSdk 35
+    if (detectedNdkVersion != null) {
+        ndkVersion detectedNdkVersion
+    }
+
+    defaultConfig {
+        applicationId "com.qpixelai.app"
+        minSdk 34
+        targetSdk 35
+        versionCode 1
+        versionName "1.0.0"
+
+        ndk {
+            // Pixel 11 Pro (Tensor G6 ARMv9-A 64-bit)
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=none"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version detectedCmakeVersion
+        }
+    }
+
+    // Keep .qpix assets uncompressed inside the APK for direct mmap/fast extraction
+    androidResources {
+        noCompress 'qpix'
+    }
+}
+
+dependencies {
+    // Pure Android framework UI + C11 JNI engine = zero bloat, fast APK builds
+}

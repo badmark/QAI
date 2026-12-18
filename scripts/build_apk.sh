@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build a signed, installable Pixel 11 Pro APK (arm64-v8a)
+# Bundles:
+#   - lib/arm64-v8a/libqpixel_jni.so  (QPixelAI C11 engine)
+#   - lib/arm64-v8a/libqwen4_nord.so  (Qwen4-35B-A3B resident ARM64 engine, executable without root)
+#   - assets/qwen4_vocab.json.gz      (Real Qwen4 byte-level BPE tokenizer)
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT_DIR="$ROOT_DIR/build-android-pixel11"
+APK_WORK="$OUT_DIR/apk_work"
+SDK_DIR="${ANDROID_HOME:-/opt/android-sdk}"
+NDK_DIR="${ANDROID_NDK_HOME:-/opt/android-ndk}"
+BT_DIR="$(ls -d "$SDK_DIR"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
+ANDROID_JAR="$OUT_DIR/sdk/android.jar"
+
+if [ ! -f "$ANDROID_JAR" ]; then
+    ANDROID_JAR="$(find "$SDK_DIR/platforms" -name android.jar 2>/dev/null | sort -V | tail -n 1 || true)"
+fi
+if [ ! -f "$ANDROID_JAR" ]; then
+    echo "[Error] android.jar not found at $OUT_DIR/sdk/android.jar"
+    exit 1
+fi
+if [ -z "$BT_DIR" ] || [ ! -x "$BT_DIR/aapt2" ]; then
+    echo "[Error] Android build-tools not found under $SDK_DIR/build-tools"
+    exit 1
+fi
+
+CLANG="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
+if [ ! -x "$CLANG" ]; then
+    echo "[Error] NDK ARM64 clang not found at $CLANG"
+    exit 1
+fi
+
+rm -rf "$APK_WORK"
+mkdir -p "$OUT_DIR/lib/arm64-v8a" "$APK_WORK/gen" "$APK_WORK/classes" "$APK_WORK/dex" "$ROOT_DIR/android/app/src/main/assets"
+
+# 1. Stage real Qwen4-35B-A3B engine binary & BPE vocab
+NORD_SRC="/home/mark/tmp/qwen4-pack/nord-r13"
+VOCAB_SRC="/home/mark/tmp/qwen4-phone/phone/chat/vocab.json.gz"
+if [ -f "$NORD_SRC" ]; then
+    cp "$NORD_SRC" "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
+    chmod 755 "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
+fi
+if [ -f "$VOCAB_SRC" ]; then
+    cp "$VOCAB_SRC" "$ROOT_DIR/android/app/src/main/assets/qwen4_vocab.json.gz"
+fi
+rm -f "$ROOT_DIR/android/app/src/main/assets/tiny_qwen4.qpix"
+
+# 2. Cross-compile libqpixel_jni.so for Pixel 11 Pro (arm64-v8a, ARMv9 NEON DotProd + FP16)
+echo "[QPixelAI] Compiling libqpixel_jni.so (arm64-v8a)..."
+"$CLANG" -std=c11 -O3 -march=armv8.2-a+dotprod+fp16 -fPIC -shared -Wall -Wextra -Werror \
+    -I"$ROOT_DIR/include" \
+    "$ROOT_DIR/android/app/src/main/cpp/qpixel_jni.c" \
+    "$ROOT_DIR/src/qpixel_config.c" \
+    "$ROOT_DIR/src/qpixel_quant.c" \
+    "$ROOT_DIR/src/qpixel_expert_cache.c" \
+    "$ROOT_DIR/src/qpixel_backend_cpu.c" \
+    "$ROOT_DIR/src/qpixel_backend_npu_litert.c" \
+    "$ROOT_DIR/src/qpixel_loader.c" \
+    "$ROOT_DIR/src/qpixel_model.c" \
+    "$ROOT_DIR/src/qpixel_tokenizer.c" \
+    "$ROOT_DIR/src/qpixel_sampler.c" \
+    -o "$OUT_DIR/lib/arm64-v8a/libqpixel_jni.so" -lm -ldl -llog
+
+# 3. Compile Android resources with aapt2
+sed 's/<manifest /<manifest package="com.qpixelai.app" /' \
+    "$ROOT_DIR/android/app/src/main/AndroidManifest.xml" > "$APK_WORK/AndroidManifest.xml"
+
+"$BT_DIR/aapt2" compile --dir "$ROOT_DIR/android/app/src/main/res" -o "$APK_WORK/res.zip"
+"$BT_DIR/aapt2" link \
+    -I "$ANDROID_JAR" \
+    --manifest "$APK_WORK/AndroidManifest.xml" \
+    --min-sdk-version 34 \
+    --target-sdk-version 35 \
+    --version-code 2 \
+    --version-name 2.0.0 \
+    --java "$APK_WORK/gen" \
+    -A "$ROOT_DIR/android/app/src/main/assets" \
+    -0 gz \
+    -o "$APK_WORK/unsigned.apk" \
+    "$APK_WORK/res.zip"
+
+# 4. Compile Java sources -> DEX
+echo "[QPixelAI] Compiling Java UI, Qwen4Tokenizer & Qwen4Runtime..."
+javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
+    "$APK_WORK/gen/com/qpixelai/app/R.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QPixelEngine.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/MainActivity.java"
+
+"$BT_DIR/d8" --min-api 34 --lib "$ANDROID_JAR" --output "$APK_WORK/dex" \
+    $(find "$APK_WORK/classes" -name "*.class")
+
+# 5. Package classes.dex + ARM64 native libraries into APK
+cp "$APK_WORK/dex/classes.dex" "$APK_WORK/classes.dex"
+(cd "$APK_WORK" && zip -q -u unsigned.apk classes.dex)
+(cd "$OUT_DIR" && zip -q -0 -u "$APK_WORK/unsigned.apk" lib/arm64-v8a/libqpixel_jni.so lib/arm64-v8a/libqwen4_nord.so)
+
+# 6. Align & Sign
+ALIGNED_APK="$APK_WORK/aligned.apk"
+FINAL_APK="$OUT_DIR/QPixelAI-pixel11-arm64.apk"
+"$BT_DIR/zipalign" -f -p 4 "$APK_WORK/unsigned.apk" "$ALIGNED_APK"
+
+KEYSTORE="$OUT_DIR/debug.keystore"
+if [ ! -f "$KEYSTORE" ]; then
+    keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey \
+        -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname "CN=QPixelAI Debug,O=QPixelAI,C=US" >/dev/null 2>&1
+fi
+
+"$BT_DIR/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+    --out "$FINAL_APK" "$ALIGNED_APK"
+"$BT_DIR/apksigner" verify "$FINAL_APK"
+
+echo "[QPixelAI] Signed Pixel 11 Pro APK v2.0 ready: $FINAL_APK ($(du -h "$FINAL_APK" | cut -f1))"

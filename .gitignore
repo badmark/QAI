@@ -1,0 +1,23 @@
+# Build outputs
+build/
+build-android-pixel11/
+build-android-s25/
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+
+# Bundled large binary / model / keystore artifacts
+*.qpix
+*.gguf
+*.nvq
+*.apk
+*.keystore
+*.so
+android/app/src/main/assets/qwen4_vocab.json.gz
+android/app/src/main/assets/tiny_qwen4.qpix
+
+# Editor / OS
+.DS_Store
+*.swp
+*.o
