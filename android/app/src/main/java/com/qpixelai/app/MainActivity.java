@@ -247,7 +247,17 @@ public class MainActivity extends Activity {
         emptyHero = new LinearLayout(this);
         emptyHero.setOrientation(LinearLayout.VERTICAL);
         emptyHero.setGravity(Gravity.CENTER_HORIZONTAL);
-        emptyHero.setPadding(dp(12), dp(36), dp(12), dp(20));
+        emptyHero.setPadding(dp(12), dp(28), dp(12), dp(20));
+
+        int logoResId = getResources().getIdentifier("qai_logo", "drawable", getPackageName());
+        if (logoResId != 0) {
+            ImageView heroLogo = new ImageView(this);
+            heroLogo.setImageResource(logoResId);
+            heroLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(76), dp(76));
+            logoLp.bottomMargin = dp(12);
+            emptyHero.addView(heroLogo, logoLp);
+        }
 
         TextView heroTitle = new TextView(this);
         heroTitle.setText(APP_BRAND);
