@@ -68,7 +68,7 @@ The `android/` project wraps the pure C11 `libqpixel` engine into `libqpixel_jni
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-You can also open `/home/mark/Projects/QPixelAI/android` directly in **Android Studio** and click **Run** on your Pixel 11 Pro.
+You can also open the `android/` directory directly in **Android Studio** and click **Run** on your Pixel 11 Pro.
 
 ### Option B: Standalone Native CLI via ADB Shell
 
