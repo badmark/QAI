@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -74,8 +75,9 @@ public class OpenAiServer {
         this.port = (bindPort > 0 && bindPort < 65536) ? bindPort : 8080;
         this.apiKey = (optionalApiKey != null) ? optionalApiKey.trim() : "";
 
-        serverSocket = new ServerSocket(this.port);
+        serverSocket = new ServerSocket();
         serverSocket.setReuseAddress(true);
+        serverSocket.bind(new InetSocketAddress(this.port));
         clientPool = Executors.newCachedThreadPool();
         running = true;
 
@@ -241,13 +243,13 @@ public class OpenAiServer {
                 return;
             }
 
-            sendJson(out, 404, "{\"error\":{\"message\":\"Not found: " + path + "\"}}");
+            sendJson(out, 404, "{\"error\":{\"message\":" + JSONObject.quote("Not found: " + path) + "}}");
         } catch (Exception ignored) {
         }
     }
 
     private void handleImageGeneration(OutputStream out, String bodyStr) throws Exception {
-        File modelFile = ImageGenRuntime.findInstalledModel();
+        File modelFile = ImageGenRuntime.findInstalledModel(imageRuntime.getSelectedModelKey());
         if (modelFile == null) {
             sendJson(out, 503,
                     "{\"error\":{\"message\":\"No image generation model installed. Open the Img tab in the app to download SDXS-512 or SD-Turbo.\"}}");

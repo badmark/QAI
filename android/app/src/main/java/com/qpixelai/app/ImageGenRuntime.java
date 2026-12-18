@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Offline ARM64 CPU image generation runtime powered by stable-diffusion.cpp (`libqai_sd.so`).
@@ -22,6 +23,9 @@ import java.util.Locale;
  *   - SD-Turbo Q4_0 (1.85 GB, 4 steps, ~6-12s on phone CPU)
  */
 public class ImageGenRuntime {
+    public static final String MODEL_KEY_SDXS    = "sdxs";
+    public static final String MODEL_KEY_SDTURBO = "sdturbo";
+
     public static final String DEFAULT_MODELS_DIR = "/sdcard/Download/QPixelAI/models";
     public static final String ALT_MODELS_DIR     = "/sdcard/Download/QAI-S25/models";
     public static final String OUTPUT_GALLERY_DIR = "/sdcard/Pictures/QAI";
@@ -46,25 +50,74 @@ public class ImageGenRuntime {
 
     private volatile Process activeProc;
     private volatile boolean cancelled = false;
+    private volatile String selectedModelKey = MODEL_KEY_SDXS;
+
+    public void setSelectedModelKey(String key) {
+        if (MODEL_KEY_SDTURBO.equals(key)) {
+            this.selectedModelKey = MODEL_KEY_SDTURBO;
+        } else {
+            this.selectedModelKey = MODEL_KEY_SDXS;
+        }
+    }
+
+    public String getSelectedModelKey() {
+        return selectedModelKey;
+    }
+
+    public static String filenameForKey(String key) {
+        return MODEL_KEY_SDTURBO.equals(key) ? SDTURBO_FILENAME : SDXS_FILENAME;
+    }
+
+    public static String urlForKey(String key) {
+        return MODEL_KEY_SDTURBO.equals(key) ? SDTURBO_URL : SDXS_URL;
+    }
+
+    public static String displayNameForKey(String key) {
+        return MODEL_KEY_SDTURBO.equals(key) ? "SD-Turbo (1.85 GB · 4 steps)" : "SDXS-512 (683 MB · 1 step)";
+    }
+
+    public static File findModelByKey(String key, String... searchDirs) {
+        String fname = filenameForKey(key);
+        for (String d : searchDirs) {
+            if (d == null) continue;
+            File f = new File(d, fname);
+            if (f.isFile() && f.length() > 50_000_000L) return f;
+        }
+        return null;
+    }
 
     public static File findInstalledModel() {
+        return findInstalledModel(MODEL_KEY_SDXS);
+    }
+
+    /**
+     * Strictly respects the user's selected model first!
+     * Only falls back to another installed model if the selected one is not yet on disk.
+     */
+    public static File findInstalledModel(String preferredKey) {
         String[] dirs = new String[] { DEFAULT_MODELS_DIR, ALT_MODELS_DIR, "/sdcard/Download" };
-        String[] preferred = new String[] { SDTURBO_FILENAME, SDXS_FILENAME };
+        return findInstalledModelInDirs(preferredKey, dirs);
+    }
+
+    public static File findInstalledModelInDirs(String preferredKey, String[] dirs) {
+        String primaryKey = MODEL_KEY_SDTURBO.equals(preferredKey) ? MODEL_KEY_SDTURBO : MODEL_KEY_SDXS;
+        String secondaryKey = MODEL_KEY_SDTURBO.equals(primaryKey) ? MODEL_KEY_SDXS : MODEL_KEY_SDTURBO;
+
+        File exact = findModelByKey(primaryKey, dirs);
+        if (exact != null) return exact;
+
+        File alt = findModelByKey(secondaryKey, dirs);
+        if (alt != null) return alt;
+
         for (String d : dirs) {
+            if (d == null || !d.endsWith("/models")) continue;
             File dir = new File(d);
             if (!dir.isDirectory()) continue;
-            for (String name : preferred) {
-                File f = new File(dir, name);
-                if (f.isFile() && f.length() > 50_000_000L) return f;
-            }
-            /* Fallback: any .gguf inside models/ directory */
-            if (d.endsWith("/models")) {
-                File[] files = dir.listFiles();
-                if (files != null) {
-                    for (File f : files) {
-                        if (f.isFile() && f.getName().endsWith(".gguf") && f.length() > 50_000_000L) {
-                            return f;
-                        }
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile() && f.getName().endsWith(".gguf") && f.length() > 50_000_000L) {
+                        return f;
                     }
                 }
             }
@@ -80,7 +133,29 @@ public class ImageGenRuntime {
         return isSdxsModel(f) ? 1 : 4;
     }
 
-    public static void downloadModel(String urlStr, String filename, String targetDirPath, DownloadListener listener) {
+    public static List<String> buildSdCliArgs(String exePath, File modelFile, String prompt,
+                                              int width, int height, int steps, int threads, String outPath) {
+        int useSteps = (steps > 0) ? steps : defaultStepsFor(modelFile);
+        String sampler = isSdxsModel(modelFile) ? "euler" : "euler_a";
+        List<String> cmd = new ArrayList<>();
+        cmd.add(exePath);
+        cmd.add("-m"); cmd.add(modelFile.getAbsolutePath());
+        cmd.add("-p"); cmd.add(prompt);
+        cmd.add("-W"); cmd.add(String.valueOf(width));
+        cmd.add("-H"); cmd.add(String.valueOf(height));
+        cmd.add("--steps"); cmd.add(String.valueOf(useSteps));
+        cmd.add("--cfg-scale"); cmd.add("1.0");
+        cmd.add("--sampling-method"); cmd.add(sampler);
+        cmd.add("--vae-tiling");
+        cmd.add("-t"); cmd.add(String.valueOf(threads));
+        cmd.add("-o"); cmd.add(outPath);
+        return cmd;
+    }
+
+    public static void downloadModel(String urlStr, String filename, String targetDirPath,
+                                     AtomicBoolean cancelFlag, DownloadListener listener) {
+        HttpURLConnection conn = null;
+        File partFile = null;
         try {
             File dir = new File(targetDirPath);
             if (!dir.exists() && !dir.mkdirs()) {
@@ -88,9 +163,9 @@ public class ImageGenRuntime {
                 return;
             }
             File finalFile = new File(dir, filename);
-            File partFile = new File(dir, filename + ".part");
+            partFile = new File(dir, filename + ".part");
 
-            HttpURLConnection conn = openWithRedirects(urlStr, 5);
+            conn = openWithRedirects(urlStr, 5);
             int code = conn.getResponseCode();
             if (code != 200) {
                 listener.onError("HTTP " + code + " downloading " + filename);
@@ -105,6 +180,12 @@ public class ImageGenRuntime {
                 byte[] buf = new byte[128 * 1024];
                 int n;
                 while ((n = in.read(buf)) > 0) {
+                    if (cancelFlag != null && cancelFlag.get()) {
+                        out.close();
+                        partFile.delete();
+                        listener.onError("Download cancelled.");
+                        return;
+                    }
                     out.write(buf, 0, n);
                     downloaded += n;
                     long now = System.currentTimeMillis();
@@ -115,6 +196,7 @@ public class ImageGenRuntime {
                 }
             }
             conn.disconnect();
+            conn = null;
 
             if (finalFile.exists()) finalFile.delete();
             if (!partFile.renameTo(finalFile)) {
@@ -124,7 +206,10 @@ public class ImageGenRuntime {
             listener.onProgress(downloaded, total > 0 ? total : downloaded);
             listener.onComplete(finalFile);
         } catch (Exception e) {
+            if (partFile != null && partFile.exists()) partFile.delete();
             listener.onError("Download failed: " + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -135,7 +220,7 @@ public class ImageGenRuntime {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(60000);
-            conn.setRequestProperty("User-Agent", "QAI-Android/2.1");
+            conn.setRequestProperty("User-Agent", "QAI-Android/2.2");
             int code = conn.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = conn.getHeaderField("Location");
@@ -163,7 +248,7 @@ public class ImageGenRuntime {
                          int steps, GenListener listener) {
         cancelled = false;
         if (modelFile == null || !modelFile.isFile()) {
-            listener.onError("No image model found. Tap 'Img' to download SDXS-512 (683 MB) or SD-Turbo (1.85 GB).");
+            listener.onError("No image model found. Open Menu → Image Generation to download SDXS-512 or SD-Turbo.");
             return;
         }
 
@@ -178,21 +263,9 @@ public class ImageGenRuntime {
         File outFile = new File(outDir, "qai_" + System.currentTimeMillis() + ".png");
 
         int useSteps = (steps > 0) ? steps : defaultStepsFor(modelFile);
-        String sampler = isSdxsModel(modelFile) ? "euler" : "euler_a";
         int threads = Math.min(6, Math.max(4, Runtime.getRuntime().availableProcessors() - 2));
-
-        List<String> cmd = new ArrayList<>();
-        cmd.add(exe.getAbsolutePath());
-        cmd.add("-m"); cmd.add(modelFile.getAbsolutePath());
-        cmd.add("-p"); cmd.add(prompt);
-        cmd.add("-W"); cmd.add(String.valueOf(width));
-        cmd.add("-H"); cmd.add(String.valueOf(height));
-        cmd.add("--steps"); cmd.add(String.valueOf(useSteps));
-        cmd.add("--cfg-scale"); cmd.add("1.0");
-        cmd.add("--sampling-method"); cmd.add(sampler);
-        cmd.add("--vae-tiling");
-        cmd.add("-t"); cmd.add(String.valueOf(threads));
-        cmd.add("-o"); cmd.add(outFile.getAbsolutePath());
+        List<String> cmd = buildSdCliArgs(exe.getAbsolutePath(), modelFile, prompt, width, height,
+                useSteps, threads, outFile.getAbsolutePath());
 
         long t0 = System.currentTimeMillis();
         StringBuilder errLog = new StringBuilder();

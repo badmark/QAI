@@ -79,6 +79,7 @@ public class Qwen4Runtime {
         void onError(String message);
     }
 
+    private final Object genLock = new Object();
     private Process proc;
     private BufferedWriter stdin;
     private BufferedReader stdout;
@@ -263,68 +264,74 @@ public class Qwen4Runtime {
         cancelled = true;
     }
 
+    public boolean wasCancelled() {
+        return cancelled;
+    }
+
     public void generate(List<Integer> promptIds, int maxNewTokens, StreamListener listener) {
-        if (!isReady()) {
-            listener.onError("Qwen4-35B-A3B is not loaded yet.");
-            return;
-        }
-        cancelled = false;
-        try {
-            StringBuilder req = new StringBuilder(promptIds.size() * 7 + 32);
-            req.append("G ").append(maxNewTokens).append(' ').append(promptIds.size());
-            for (int id : promptIds) {
-                req.append(' ').append(id);
+        synchronized (genLock) {
+            if (!isReady()) {
+                listener.onError("Qwen4-35B-A3B is not loaded yet.");
+                return;
             }
-            req.append('\n');
-            stdin.write(req.toString());
-            stdin.flush();
-
-            GenStats stats = new GenStats();
-            List<Integer> genIds = new ArrayList<>();
-            ByteArrayOutputStream rawUtf8 = new ByteArrayOutputStream(1024);
-
-            String line;
-            while ((line = stdout.readLine()) != null) {
-                if (line.startsWith("P ")) {
-                    String[] p = line.split("\\s+");
-                    if (p.length >= 4) {
-                        stats.promptTokens = Integer.parseInt(p[1]);
-                        stats.reusedTokens = Integer.parseInt(p[2]);
-                        stats.prefillSec = Double.parseDouble(p[3]);
-                        listener.onPrefill(stats.promptTokens, stats.reusedTokens, stats.prefillSec);
-                    }
-                } else if (line.startsWith("T ")) {
-                    String[] p = line.split("\\s+");
-                    for (int i = 1; i < p.length; i++) {
-                        int tid = Integer.parseInt(p[i]);
-                        if (tid == Qwen4Tokenizer.IM_END) continue;
-                        genIds.add(tid);
-                        byte[] b = tokenizer.tokenBytes(tid);
-                        if (b.length > 0) rawUtf8.write(b, 0, b.length);
-                    }
-                    if (!cancelled) {
-                        String text = new String(rawUtf8.toByteArray(), StandardCharsets.UTF_8);
-                        listener.onTextUpdate(text);
-                    }
-                } else if (line.startsWith("D ")) {
-                    String[] p = line.split("\\s+");
-                    if (p.length >= 6) {
-                        stats.generatedTokens = Integer.parseInt(p[1]);
-                        stats.decodeSec = Double.parseDouble(p[2]);
-                        stats.drafted = Integer.parseInt(p[4]);
-                        stats.accepted = Integer.parseInt(p[5]);
-                    }
-                    String text = new String(rawUtf8.toByteArray(), StandardCharsets.UTF_8);
-                    listener.onDone(text, genIds, stats);
-                    return;
-                } else if (line.startsWith("E ")) {
-                    listener.onError(line.substring(2));
-                    return;
+            cancelled = false;
+            try {
+                StringBuilder req = new StringBuilder(promptIds.size() * 7 + 32);
+                req.append("G ").append(maxNewTokens).append(' ').append(promptIds.size());
+                for (int id : promptIds) {
+                    req.append(' ').append(id);
                 }
+                req.append('\n');
+                stdin.write(req.toString());
+                stdin.flush();
+
+                GenStats stats = new GenStats();
+                List<Integer> genIds = new ArrayList<>();
+                ByteArrayOutputStream rawUtf8 = new ByteArrayOutputStream(1024);
+
+                String line;
+                while ((line = stdout.readLine()) != null) {
+                    if (line.startsWith("P ")) {
+                        String[] p = line.split("\\s+");
+                        if (p.length >= 4) {
+                            stats.promptTokens = Integer.parseInt(p[1]);
+                            stats.reusedTokens = Integer.parseInt(p[2]);
+                            stats.prefillSec = Double.parseDouble(p[3]);
+                            listener.onPrefill(stats.promptTokens, stats.reusedTokens, stats.prefillSec);
+                        }
+                    } else if (line.startsWith("T ")) {
+                        String[] p = line.split("\\s+");
+                        for (int i = 1; i < p.length; i++) {
+                            int tid = Integer.parseInt(p[i]);
+                            if (tid == Qwen4Tokenizer.IM_END) continue;
+                            genIds.add(tid);
+                            byte[] b = tokenizer.tokenBytes(tid);
+                            if (b.length > 0) rawUtf8.write(b, 0, b.length);
+                        }
+                        if (!cancelled) {
+                            String text = new String(rawUtf8.toByteArray(), StandardCharsets.UTF_8);
+                            listener.onTextUpdate(text);
+                        }
+                    } else if (line.startsWith("D ")) {
+                        String[] p = line.split("\\s+");
+                        if (p.length >= 6) {
+                            stats.generatedTokens = Integer.parseInt(p[1]);
+                            stats.decodeSec = Double.parseDouble(p[2]);
+                            stats.drafted = Integer.parseInt(p[4]);
+                            stats.accepted = Integer.parseInt(p[5]);
+                        }
+                        String text = new String(rawUtf8.toByteArray(), StandardCharsets.UTF_8);
+                        listener.onDone(text, genIds, stats);
+                        return;
+                    } else if (line.startsWith("E ")) {
+                        listener.onError(line.substring(2));
+                        return;
+                    }
+                }
+                listener.onError("Engine stream closed unexpectedly.");
+            } catch (Exception e) {
+                listener.onError(String.format(Locale.US, "Generation error: %s", e.getMessage()));
             }
-            listener.onError("Engine stream closed unexpectedly.");
-        } catch (Exception e) {
-            listener.onError(String.format(Locale.US, "Generation error: %s", e.getMessage()));
         }
     }
 

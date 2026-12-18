@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
     public static final String EXTRA_LAUNCH_VOICE_ASSIST = "com.qpixelai.app.VOICE_ASSIST";
@@ -75,6 +77,8 @@ public class MainActivity extends Activity {
     private volatile boolean generating = false;
     private volatile boolean loadingModel = false;
     private volatile boolean downloadingModel = false;
+    private final AtomicBoolean downloadCancelFlag = new AtomicBoolean(false);
+    private String selectedImageModelKey = ImageGenRuntime.MODEL_KEY_SDXS;
 
     /* Voice: TTS + STT */
     private TextToSpeech tts;
@@ -104,6 +108,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        SharedPreferences prefs = getSharedPreferences("qai_prefs", MODE_PRIVATE);
+        selectedImageModelKey = prefs.getString("selected_image_model", ImageGenRuntime.MODEL_KEY_SDXS);
+        imageRuntime.setSelectedModelKey(selectedImageModelKey);
         apiServer = new OpenAiServer(getApplicationContext(), runtime, imageRuntime, DEVICE_FULL);
 
         Window w = getWindow();
@@ -136,6 +143,7 @@ public class MainActivity extends Activity {
                 || Intent.ACTION_ASSIST.equals(action)
                 || Intent.ACTION_VOICE_COMMAND.equals(action);
         if (isAssist) {
+            intent.removeExtra(EXTRA_LAUNCH_VOICE_ASSIST);
             ttsAutoSpeak = true;
             updateTtsButton();
             if (!runtime.isReady() && !loadingModel && hasAllFilesAccess()
@@ -373,7 +381,7 @@ public class MainActivity extends Activity {
         PopupMenu pm = new PopupMenu(this, anchor);
         Menu m = pm.getMenu();
         m.add(0, 1, 0, runtime.isReady() ? "Model Setup (Qwen4 Ready ✓)" : "Model Setup (Load Qwen4-35B)");
-        File imgModel = ImageGenRuntime.findInstalledModel();
+        File imgModel = ImageGenRuntime.findInstalledModel(selectedImageModelKey);
         m.add(0, 2, 1, imgModel != null ? "Image Generation (Ready ✓)" : "Image Generation (Download Model)");
         m.add(0, 3, 2, apiServer.isRunning() ? "OpenAI API Server (Running ●)" : "OpenAI API Server (Off)");
         m.add(0, 4, 3, "Voice & Default Assistant (Replace Gemini)");
@@ -439,42 +447,43 @@ public class MainActivity extends Activity {
 
     private void showImageGenDialog() {
         LinearLayout box = makeDialogContainer();
-        File installed = ImageGenRuntime.findInstalledModel();
 
         TextView status = new TextView(this);
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         status.setPadding(0, 0, 0, dp(10));
-        if (installed != null) {
-            int steps = ImageGenRuntime.defaultStepsFor(installed);
-            status.setText(String.format(Locale.US,
-                    "✓ Active Model: %s\n   %.0f MB · %d step%s · 512×512 CPU",
-                    installed.getName(), installed.length() / 1e6, steps, steps > 1 ? "s" : ""));
-            status.setTextColor(COL_GREEN);
-        } else {
-            status.setText("No image model installed yet.\nChoose a fast CPU diffusion model to download:");
-            status.setTextColor(COL_AMBER);
-        }
         box.addView(status);
+
+        /* Step 1: Clear Model Selector (tapping selects, NEVER auto-downloads!) */
+        LinearLayout selRow = new LinearLayout(this);
+        selRow.setOrientation(LinearLayout.HORIZONTAL);
+        selRow.setPadding(0, dp(4), 0, dp(10));
+
+        Button bSdxs = makePillBtn("SDXS-512 (683MB)", COL_CARD, COL_TEXT, dp(10));
+        bSdxs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l1.rightMargin = dp(6);
+        selRow.addView(bSdxs, l1);
+
+        Button bTurbo = makePillBtn("SD-Turbo (1.8GB)", COL_CARD, COL_TEXT, dp(10));
+        bTurbo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        selRow.addView(bTurbo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(selRow);
 
         ProgressBar dlBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         dlBar.setMax(100);
         dlBar.setVisibility(View.GONE);
-        box.addView(dlBar);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        barLp.bottomMargin = dp(8);
+        box.addView(dlBar, barLp);
 
-        LinearLayout dlRow = new LinearLayout(this);
-        dlRow.setOrientation(LinearLayout.HORIZONTAL);
-        dlRow.setPadding(0, dp(8), 0, dp(12));
-
-        Button bSdxs = makePillBtn("SDXS-512 (683MB)", COL_ACCENT_DARK, Color.WHITE, dp(10));
-        bSdxs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        l1.rightMargin = dp(6);
-        dlRow.addView(bSdxs, l1);
-
-        Button bTurbo = makePillBtn("SD-Turbo (1.8GB)", COL_CARD, COL_TEXT, dp(10));
-        bTurbo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        dlRow.addView(bTurbo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        box.addView(dlRow);
+        /* Step 2: Explicit Download / Cancel button for ONLY the selected model */
+        Button btnDownloadSelected = makePillBtn("Download Selected Model", COL_ACCENT, Color.WHITE, dp(10));
+        btnDownloadSelected.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams dlBtnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dlBtnLp.bottomMargin = dp(12);
+        box.addView(btnDownloadSelected, dlBtnLp);
 
         EditText imgPrompt = new EditText(this);
         imgPrompt.setHint("Or enter an image prompt here...");
@@ -483,6 +492,72 @@ public class MainActivity extends Activity {
         imgPrompt.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
         imgPrompt.setPadding(dp(12), dp(10), dp(12), dp(10));
         box.addView(imgPrompt);
+
+        final Runnable refreshDialog = () -> {
+            boolean isSdxs = ImageGenRuntime.MODEL_KEY_SDXS.equals(selectedImageModelKey);
+            bSdxs.setText((isSdxs ? "● " : "○ ") + "SDXS-512 (683MB)");
+            bSdxs.setBackground(roundedBox(isSdxs ? COL_ACCENT_DARK : COL_CARD, isSdxs ? COL_ACCENT : COL_BORDER, dp(10)));
+            bSdxs.setTextColor(isSdxs ? Color.WHITE : COL_TEXT_MUTED);
+
+            bTurbo.setText((!isSdxs ? "● " : "○ ") + "SD-Turbo (1.8GB)");
+            bTurbo.setBackground(roundedBox(!isSdxs ? COL_ACCENT_DARK : COL_CARD, !isSdxs ? COL_ACCENT : COL_BORDER, dp(10)));
+            bTurbo.setTextColor(!isSdxs ? Color.WHITE : COL_TEXT_MUTED);
+
+            File exact = ImageGenRuntime.findModelByKey(selectedImageModelKey,
+                    ImageGenRuntime.DEFAULT_MODELS_DIR, ImageGenRuntime.ALT_MODELS_DIR, "/sdcard/Download");
+            String label = ImageGenRuntime.displayNameForKey(selectedImageModelKey);
+
+            if (downloadingModel) {
+                btnDownloadSelected.setText("Cancel Download");
+                btnDownloadSelected.setBackground(roundedBox(COL_RED, COL_RED, dp(10)));
+                dlBar.setVisibility(View.VISIBLE);
+            } else if (exact != null) {
+                int steps = ImageGenRuntime.defaultStepsFor(exact);
+                status.setText(String.format(Locale.US,
+                        "✓ Selected & Ready: %s\n   %.0f MB · %d step%s · 512×512 CPU",
+                        exact.getName(), exact.length() / 1e6, steps, steps > 1 ? "s" : ""));
+                status.setTextColor(COL_GREEN);
+                btnDownloadSelected.setText("✓ Installed (" + (isSdxs ? "SDXS-512" : "SD-Turbo") + ")");
+                btnDownloadSelected.setBackground(roundedBox(0xFF102A22, COL_GREEN, dp(10)));
+                btnDownloadSelected.setTextColor(COL_GREEN);
+                dlBar.setVisibility(View.GONE);
+            } else {
+                status.setText("Selected: " + label + "\nNot downloaded yet — tap Download below.");
+                status.setTextColor(COL_AMBER);
+                btnDownloadSelected.setText("Download " + (isSdxs ? "SDXS-512 (683 MB)" : "SD-Turbo (1.85 GB)"));
+                btnDownloadSelected.setBackground(roundedBox(COL_ACCENT, COL_ACCENT, dp(10)));
+                btnDownloadSelected.setTextColor(Color.WHITE);
+                dlBar.setVisibility(View.GONE);
+            }
+        };
+
+        bSdxs.setOnClickListener(v -> {
+            if (downloadingModel) return;
+            selectImageModel(ImageGenRuntime.MODEL_KEY_SDXS);
+            refreshDialog.run();
+        });
+        bTurbo.setOnClickListener(v -> {
+            if (downloadingModel) return;
+            selectImageModel(ImageGenRuntime.MODEL_KEY_SDTURBO);
+            refreshDialog.run();
+        });
+        btnDownloadSelected.setOnClickListener(v -> {
+            if (downloadingModel) {
+                downloadCancelFlag.set(true);
+                return;
+            }
+            File already = ImageGenRuntime.findModelByKey(selectedImageModelKey,
+                    ImageGenRuntime.DEFAULT_MODELS_DIR, ImageGenRuntime.ALT_MODELS_DIR, "/sdcard/Download");
+            if (already != null) {
+                Toast.makeText(this, already.getName() + " is already installed and ready!", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String url = ImageGenRuntime.urlForKey(selectedImageModelKey);
+            String fname = ImageGenRuntime.filenameForKey(selectedImageModelKey);
+            downloadInDialog(url, fname, status, dlBar, refreshDialog);
+        });
+
+        refreshDialog.run();
 
         AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Image Generation (CPU)")
@@ -493,28 +568,36 @@ public class MainActivity extends Activity {
                     if (!p.isEmpty()) runImageGeneration(p);
                 })
                 .create();
-
-        bSdxs.setOnClickListener(v -> downloadInDialog(ImageGenRuntime.SDXS_URL, ImageGenRuntime.SDXS_FILENAME, status, dlBar, bSdxs, bTurbo));
-        bTurbo.setOnClickListener(v -> downloadInDialog(ImageGenRuntime.SDTURBO_URL, ImageGenRuntime.SDTURBO_FILENAME, status, dlBar, bSdxs, bTurbo));
         dlg.show();
     }
 
-    private void downloadInDialog(String url, String filename, TextView status, ProgressBar bar, Button b1, Button b2) {
+    private void selectImageModel(String key) {
+        selectedImageModelKey = ImageGenRuntime.MODEL_KEY_SDTURBO.equals(key)
+                ? ImageGenRuntime.MODEL_KEY_SDTURBO : ImageGenRuntime.MODEL_KEY_SDXS;
+        imageRuntime.setSelectedModelKey(selectedImageModelKey);
+        getSharedPreferences("qai_prefs", MODE_PRIVATE)
+                .edit()
+                .putString("selected_image_model", selectedImageModelKey)
+                .apply();
+    }
+
+    private void downloadInDialog(String url, String filename, TextView status, ProgressBar bar, Runnable onStateChange) {
         if (downloadingModel) return;
         if (!hasAllFilesAccess()) {
             requestAllFilesPermission();
             return;
         }
         downloadingModel = true;
-        b1.setEnabled(false);
-        b2.setEnabled(false);
+        downloadCancelFlag.set(false);
         bar.setVisibility(View.VISIBLE);
         bar.setProgress(0);
         status.setText("Downloading " + filename + "...");
         status.setTextColor(COL_AMBER);
+        onStateChange.run();
 
         imageExecutor.execute(() -> ImageGenRuntime.downloadModel(
-                url, filename, ImageGenRuntime.DEFAULT_MODELS_DIR, new ImageGenRuntime.DownloadListener() {
+                url, filename, ImageGenRuntime.DEFAULT_MODELS_DIR, downloadCancelFlag,
+                new ImageGenRuntime.DownloadListener() {
                     @Override
                     public void onProgress(long dl, long tot) {
                         runOnUiThread(() -> {
@@ -530,11 +613,8 @@ public class MainActivity extends Activity {
                     public void onComplete(File modelFile) {
                         runOnUiThread(() -> {
                             downloadingModel = false;
-                            b1.setEnabled(true);
-                            b2.setEnabled(true);
                             bar.setVisibility(View.GONE);
-                            status.setText("✓ Ready: " + modelFile.getName());
-                            status.setTextColor(COL_GREEN);
+                            onStateChange.run();
                             Toast.makeText(MainActivity.this, "Downloaded " + modelFile.getName(), Toast.LENGTH_SHORT).show();
                         });
                     }
@@ -542,9 +622,8 @@ public class MainActivity extends Activity {
                     public void onError(String message) {
                         runOnUiThread(() -> {
                             downloadingModel = false;
-                            b1.setEnabled(true);
-                            b2.setEnabled(true);
                             bar.setVisibility(View.GONE);
+                            onStateChange.run();
                             status.setText("✗ " + message);
                             status.setTextColor(COL_RED);
                         });
@@ -947,12 +1026,14 @@ public class MainActivity extends Activity {
                     conversationTokens.add(Qwen4Tokenizer.NL);
 
                     final String reply = fullAssistantText.isEmpty() ? "(empty response)" : fullAssistantText;
+                    final boolean wasCancelled = runtime.wasCancelled();
                     runOnUiThread(() -> {
                         assistantBubble.body.setText(reply);
                         assistantBubble.meta.setText(String.format(Locale.US,
-                                "%.1f tok/s · %d tokens", stats.tokPerSec(), stats.generatedTokens));
+                                "%.1f tok/s · %d tokens%s",
+                                stats.tokPerSec(), stats.generatedTokens, wasCancelled ? " (stopped)" : ""));
                         finishGenUi();
-                        speakText(reply);
+                        if (!wasCancelled) speakText(reply);
                     });
                 }
 
@@ -969,7 +1050,7 @@ public class MainActivity extends Activity {
     }
 
     private void runImageGeneration(String prompt) {
-        File model = ImageGenRuntime.findInstalledModel();
+        File model = ImageGenRuntime.findInstalledModel(selectedImageModelKey);
         if (model == null) {
             showImageGenDialog();
             return;
