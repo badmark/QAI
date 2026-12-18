@@ -1,3 +1,4 @@
+import com.qpixelai.app.ChatExporter;
 import com.qpixelai.app.ImageGenRuntime;
 import com.qpixelai.app.OpenAiServer;
 import com.qpixelai.app.Qwen4Runtime;
@@ -208,11 +209,44 @@ public class QaiE2eTest {
         System.out.println("PASS (p11=" + hotP11 + ", low=" + hotLow + ")");
     }
 
+    private static void testChatExportAndSaveLocation() throws Exception {
+        System.out.print("[E2E] ChatExporter (.md + file copy) & custom image auto-save dir... ");
+        ImageGenRuntime rt = new ImageGenRuntime();
+        rt.setOutputDirPath("/sdcard/DCIM/QAI_Custom");
+        check("/sdcard/DCIM/QAI_Custom".equals(rt.getOutputDirPath()), "custom auto-save dir must persist");
+
+        File tmpDir = Files.createTempDirectory("qai_e2e_export").toFile();
+        File mockImg = new File(tmpDir, "qai_test.png");
+        Files.write(mockImg.toPath(), "PNGDATA".getBytes(StandardCharsets.UTF_8));
+
+        File copyDir = new File(tmpDir, "downloads");
+        File copied = ChatExporter.copyFileToDir(mockImg, copyDir);
+        check(copied.isFile() && copied.length() == 7, "copyFileToDir must copy image cleanly");
+
+        List<ChatExporter.ChatTurn> turns = java.util.Arrays.asList(
+                new ChatExporter.ChatTurn("You", "Hello Qwen4", null, null),
+                new ChatExporter.ChatTurn("Assistant", "Hi! Here is your image.", mockImg.getAbsolutePath(), "12.5 tok/s")
+        );
+        File mdFile = ChatExporter.exportMarkdown(turns, "QAI-P11", "Pixel 11 Pro", copyDir);
+        check(mdFile.isFile() && mdFile.getName().endsWith(".md"), "Markdown export must create .md file");
+        String md = Files.readString(mdFile.toPath(), StandardCharsets.UTF_8);
+        check(md.contains("# QAI-P11 Chat Export") && md.contains("## You") && md.contains("Hello Qwen4")
+                && md.contains("![Generated Image]("), "Markdown must contain headers, turns, and image link");
+
+        mdFile.delete();
+        copied.delete();
+        copyDir.delete();
+        mockImg.delete();
+        tmpDir.delete();
+        System.out.println("PASS");
+    }
+
     public static void main(String[] args) throws Exception {
         testImageModelSelection();
         testHttpDownloadAndRedirect();
         testOpenAiServer();
         testRamBudgetSizing();
+        testChatExportAndSaveLocation();
         System.out.println("\nAll Java E2E tests PASSED!");
     }
 }

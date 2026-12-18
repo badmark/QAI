@@ -94,6 +94,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ChatExporter.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/OpenAiServer.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceInteractionService.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceInteractionSessionService.java" \

@@ -24,6 +24,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$TEST_CLS" \
     android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java \
     android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java \
     android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java \
+    android/app/src/main/java/com/qpixelai/app/ChatExporter.java \
     android/app/src/main/java/com/qpixelai/app/OpenAiServer.java \
     tests/java/QaiE2eTest.java
 

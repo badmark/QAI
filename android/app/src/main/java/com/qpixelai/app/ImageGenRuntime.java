@@ -244,6 +244,20 @@ public class ImageGenRuntime {
         if (p != null) p.destroy();
     }
 
+    private volatile String outputDirPath = OUTPUT_GALLERY_DIR;
+
+    public void setOutputDirPath(String dir) {
+        if (dir != null && !dir.trim().isEmpty()) {
+            this.outputDirPath = dir.trim();
+        } else {
+            this.outputDirPath = OUTPUT_GALLERY_DIR;
+        }
+    }
+
+    public String getOutputDirPath() {
+        return outputDirPath;
+    }
+
     public void generate(Context ctx, File modelFile, String prompt, int width, int height,
                          int steps, GenListener listener) {
         cancelled = false;
@@ -258,7 +272,7 @@ public class ImageGenRuntime {
             return;
         }
 
-        File outDir = new File(OUTPUT_GALLERY_DIR);
+        File outDir = new File(outputDirPath);
         if (!outDir.exists()) outDir.mkdirs();
         File outFile = new File(outDir, "qai_" + System.currentTimeMillis() + ".png");
 

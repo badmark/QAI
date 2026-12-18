@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.MediaScannerConnection;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -73,12 +74,15 @@ public class MainActivity extends Activity {
     private final ExecutorService imageExecutor = Executors.newSingleThreadExecutor();
 
     private final List<Integer> conversationTokens = new ArrayList<>();
+    private final List<ChatExporter.ChatTurn> chatHistory = new ArrayList<>();
     private boolean hasSystemPrompt = false;
     private volatile boolean generating = false;
     private volatile boolean loadingModel = false;
     private volatile boolean downloadingModel = false;
     private final AtomicBoolean downloadCancelFlag = new AtomicBoolean(false);
     private String selectedImageModelKey = ImageGenRuntime.MODEL_KEY_SDXS;
+    private String imageSaveDir = ImageGenRuntime.OUTPUT_GALLERY_DIR;
+    private String exportSaveDir = ChatExporter.DEFAULT_EXPORT_DIR;
 
     /* Voice: TTS + STT */
     private TextToSpeech tts;
@@ -110,7 +114,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         SharedPreferences prefs = getSharedPreferences("qai_prefs", MODE_PRIVATE);
         selectedImageModelKey = prefs.getString("selected_image_model", ImageGenRuntime.MODEL_KEY_SDXS);
+        imageSaveDir = prefs.getString("image_save_dir", ImageGenRuntime.OUTPUT_GALLERY_DIR);
+        exportSaveDir = prefs.getString("export_save_dir", ChatExporter.DEFAULT_EXPORT_DIR);
         imageRuntime.setSelectedModelKey(selectedImageModelKey);
+        imageRuntime.setOutputDirPath(imageSaveDir);
         apiServer = new OpenAiServer(getApplicationContext(), runtime, imageRuntime, DEVICE_FULL);
 
         Window w = getWindow();
@@ -385,7 +392,9 @@ public class MainActivity extends Activity {
         m.add(0, 2, 1, imgModel != null ? "Image Generation (Ready ✓)" : "Image Generation (Download Model)");
         m.add(0, 3, 2, apiServer.isRunning() ? "OpenAI API Server (Running ●)" : "OpenAI API Server (Off)");
         m.add(0, 4, 3, "Voice & Default Assistant (Replace Gemini)");
-        m.add(0, 5, 4, "New Chat");
+        m.add(0, 5, 4, "Export Chat (.md / .pdf)");
+        m.add(0, 6, 5, "Save Locations (Images & Exports)");
+        m.add(0, 7, 6, "New Chat");
 
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -393,7 +402,9 @@ public class MainActivity extends Activity {
                 case 2: showImageGenDialog(); return true;
                 case 3: showApiServerDialog(); return true;
                 case 4: showVoiceAssistantDialog(); return true;
-                case 5: resetConversation(); return true;
+                case 5: showExportChatDialog(); return true;
+                case 6: showSaveLocationsDialog(); return true;
+                case 7: resetConversation(); return true;
                 default: return false;
             }
         });
@@ -724,6 +735,151 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void showSaveLocationsDialog() {
+        LinearLayout box = makeDialogContainer();
+
+        TextView lblImg = new TextView(this);
+        lblImg.setText("Automatic Image Save Folder:");
+        lblImg.setTextColor(COL_TEXT);
+        lblImg.setTypeface(Typeface.DEFAULT_BOLD);
+        lblImg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        lblImg.setPadding(0, 0, 0, dp(6));
+        box.addView(lblImg);
+
+        EditText imgDirIn = new EditText(this);
+        imgDirIn.setText(imageSaveDir);
+        imgDirIn.setTextColor(COL_TEXT);
+        imgDirIn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        imgDirIn.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        imgDirIn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        box.addView(imgDirIn);
+
+        LinearLayout imgPresets = new LinearLayout(this);
+        imgPresets.setOrientation(LinearLayout.HORIZONTAL);
+        imgPresets.setPadding(0, dp(6), 0, dp(14));
+        String[][] presets = new String[][] {
+                { "Pictures/QAI", "/sdcard/Pictures/QAI" },
+                { "Downloads", "/sdcard/Download/QAI/Images" },
+                { "DCIM/QAI", "/sdcard/DCIM/QAI" }
+        };
+        for (int i = 0; i < presets.length; i++) {
+            final String pPath = presets[i][1];
+            Button pb = makePillBtn(presets[i][0], COL_CARD, COL_TEXT_MUTED, dp(8));
+            pb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            pb.setOnClickListener(v -> imgDirIn.setText(pPath));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < presets.length - 1) lp.rightMargin = dp(4);
+            imgPresets.addView(pb, lp);
+        }
+        box.addView(imgPresets);
+
+        TextView lblExp = new TextView(this);
+        lblExp.setText("Chat Export Folder (.md / .pdf):");
+        lblExp.setTextColor(COL_TEXT);
+        lblExp.setTypeface(Typeface.DEFAULT_BOLD);
+        lblExp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        lblExp.setPadding(0, 0, 0, dp(6));
+        box.addView(lblExp);
+
+        EditText expDirIn = new EditText(this);
+        expDirIn.setText(exportSaveDir);
+        expDirIn.setTextColor(COL_TEXT);
+        expDirIn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        expDirIn.setBackground(roundedBox(COL_BG, COL_BORDER, dp(10)));
+        expDirIn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        box.addView(expDirIn);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Automatic Save Locations")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save Paths", (d, w) -> {
+                    String newImg = imgDirIn.getText().toString().trim();
+                    String newExp = expDirIn.getText().toString().trim();
+                    if (!newImg.isEmpty()) imageSaveDir = newImg;
+                    if (!newExp.isEmpty()) exportSaveDir = newExp;
+                    imageRuntime.setOutputDirPath(imageSaveDir);
+                    getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
+                            .putString("image_save_dir", imageSaveDir)
+                            .putString("export_save_dir", exportSaveDir)
+                            .apply();
+                    Toast.makeText(this, "Saved! Images → " + imageSaveDir, Toast.LENGTH_LONG).show();
+                })
+                .show();
+    }
+
+    private void showExportChatDialog() {
+        LinearLayout box = makeDialogContainer();
+
+        TextView info = new TextView(this);
+        info.setTextColor(COL_TEXT);
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        info.setLineSpacing(dp(3), 1f);
+        info.setPadding(0, 0, 0, dp(14));
+        info.setText(String.format(Locale.US,
+                "Messages in current chat: %d\nExport folder: %s",
+                chatHistory.size(), exportSaveDir));
+        box.addView(info);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnMd = makePillBtn("Export Markdown (.md)", COL_ACCENT_DARK, Color.WHITE, dp(10));
+        btnMd.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l1.rightMargin = dp(6);
+        btnRow.addView(btnMd, l1);
+
+        Button btnPdf = makePillBtn("Export PDF (.pdf)", COL_ACCENT, Color.WHITE, dp(10));
+        btnPdf.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnRow.addView(btnPdf, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(btnRow);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Export Chat")
+                .setView(box)
+                .setNeutralButton("Change Folder", (d, w) -> showSaveLocationsDialog())
+                .setNegativeButton("Close", null)
+                .create();
+
+        btnMd.setOnClickListener(v -> {
+            dlg.dismiss();
+            exportCurrentChat(false);
+        });
+        btnPdf.setOnClickListener(v -> {
+            dlg.dismiss();
+            exportCurrentChat(true);
+        });
+        dlg.show();
+    }
+
+    private void exportCurrentChat(boolean asPdf) {
+        if (chatHistory.isEmpty()) {
+            Toast.makeText(this, "No messages to export yet.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!hasAllFilesAccess()) {
+            requestAllFilesPermission();
+            return;
+        }
+        final List<ChatExporter.ChatTurn> snapshot = new ArrayList<>(chatHistory);
+        imageExecutor.execute(() -> {
+            try {
+                File outDir = new File(exportSaveDir);
+                File exported = asPdf
+                        ? ChatExporter.exportPdf(snapshot, APP_BRAND, DEVICE_FULL, outDir)
+                        : ChatExporter.exportMarkdown(snapshot, APP_BRAND, DEVICE_FULL, outDir);
+                MediaScannerConnection.scanFile(getApplicationContext(),
+                        new String[] { exported.getAbsolutePath() }, null, null);
+                runOnUiThread(() -> Toast.makeText(this,
+                        "Exported: " + exported.getAbsolutePath(), Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this,
+                        "Export failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
     private void openDefaultAssistantSettings() {
         try {
             startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS));
@@ -948,6 +1104,7 @@ public class MainActivity extends Activity {
         if (generating) return;
         stopSpeaking();
         conversationTokens.clear();
+        chatHistory.clear();
         hasSystemPrompt = false;
         chatContainer.removeAllViews();
         chatContainer.addView(emptyHero);
@@ -986,6 +1143,7 @@ public class MainActivity extends Activity {
         btnSend.setBackground(roundedBox(COL_RED, COL_RED, dp(20)));
 
         addBubble(text, true);
+        chatHistory.add(new ChatExporter.ChatTurn("You", text, null, null));
         final BubbleViews assistantBubble = addBubble("Thinking...", false);
 
         executor.execute(() -> {
@@ -1027,11 +1185,13 @@ public class MainActivity extends Activity {
 
                     final String reply = fullAssistantText.isEmpty() ? "(empty response)" : fullAssistantText;
                     final boolean wasCancelled = runtime.wasCancelled();
+                    final String metaStr = String.format(Locale.US,
+                            "%.1f tok/s · %d tokens%s",
+                            stats.tokPerSec(), stats.generatedTokens, wasCancelled ? " (stopped)" : "");
+                    chatHistory.add(new ChatExporter.ChatTurn("Assistant", reply, null, metaStr));
                     runOnUiThread(() -> {
                         assistantBubble.body.setText(reply);
-                        assistantBubble.meta.setText(String.format(Locale.US,
-                                "%.1f tok/s · %d tokens%s",
-                                stats.tokPerSec(), stats.generatedTokens, wasCancelled ? " (stopped)" : ""));
+                        assistantBubble.meta.setText(metaStr);
                         finishGenUi();
                         if (!wasCancelled) speakText(reply);
                     });
@@ -1057,6 +1217,7 @@ public class MainActivity extends Activity {
         }
         emptyHero.setVisibility(View.GONE);
         addBubble("/imagine " + prompt, true);
+        chatHistory.add(new ChatExporter.ChatTurn("You", "/imagine " + prompt, null, null));
         final BubbleViews statusBubble = addBubble("Generating 512×512 image...", false);
         statusBubble.meta.setText(model.getName());
 
@@ -1070,6 +1231,10 @@ public class MainActivity extends Activity {
                     @Override
                     public void onComplete(File imageFile, double elapsedSec, int steps, int width, int height) {
                         Bitmap bmp = BitmapFactory.decodeFile(imageFile.getAbsolutePath());
+                        final String metaStr = String.format(Locale.US,
+                                "%d×%d · %d step%s · %.1fs · Saved to %s",
+                                width, height, steps, steps > 1 ? "s" : "", elapsedSec, imageFile.getParent());
+                        chatHistory.add(new ChatExporter.ChatTurn("Assistant", prompt, imageFile.getAbsolutePath(), metaStr));
                         runOnUiThread(() -> {
                             statusBubble.body.setText(prompt);
                             if (bmp != null) {
@@ -1080,10 +1245,38 @@ public class MainActivity extends Activity {
                                 LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(264), dp(264));
                                 ivLp.topMargin = dp(8);
                                 statusBubble.bubble.addView(iv, 1, ivLp);
+
+                                LinearLayout imgActions = new LinearLayout(MainActivity.this);
+                                imgActions.setOrientation(LinearLayout.HORIZONTAL);
+                                imgActions.setPadding(0, dp(8), 0, dp(2));
+
+                                Button btnSaveCopy = makePillBtn("⬇ Download to Downloads", COL_ACCENT_DARK, Color.WHITE, dp(10));
+                                btnSaveCopy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                                btnSaveCopy.setOnClickListener(v -> imageExecutor.execute(() -> {
+                                    try {
+                                        File dst = ChatExporter.copyFileToDir(imageFile, new File("/sdcard/Download"));
+                                        MediaScannerConnection.scanFile(getApplicationContext(),
+                                                new String[] { dst.getAbsolutePath() }, null, null);
+                                        runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                                                "Downloaded: " + dst.getAbsolutePath(), Toast.LENGTH_LONG).show());
+                                    } catch (Exception ex) {
+                                        runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                                                "Save failed: " + ex.getMessage(), Toast.LENGTH_LONG).show());
+                                    }
+                                }));
+                                LinearLayout.LayoutParams a1 = new LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                                a1.rightMargin = dp(6);
+                                imgActions.addView(btnSaveCopy, a1);
+
+                                Button btnFolder = makePillBtn("📁 Auto-Save Folder", COL_CARD, COL_TEXT_MUTED, dp(10));
+                                btnFolder.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                                btnFolder.setOnClickListener(v -> showSaveLocationsDialog());
+                                imgActions.addView(btnFolder);
+
+                                statusBubble.bubble.addView(imgActions, 2);
                             }
-                            statusBubble.meta.setText(String.format(Locale.US,
-                                    "%d×%d · %d step%s · %.1fs · Saved to Pictures/QAI",
-                                    width, height, steps, steps > 1 ? "s" : "", elapsedSec));
+                            statusBubble.meta.setText(metaStr);
                             scrollToBottom();
                         });
                     }
