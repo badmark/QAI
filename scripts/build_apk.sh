@@ -39,6 +39,10 @@ mkdir -p "$OUT_DIR/lib/arm64-v8a" "$APK_WORK/gen" "$APK_WORK/classes" "$APK_WORK
 NORD_SRC="${QWEN4_PACK_DIR:-$HOME/tmp/qwen4-pack}/nord-r13"
 SD_SRC="$ROOT_DIR/build/sd-android-arm64/bin/sd-cli"
 VOCAB_SRC="${QWEN4_VOCAB_PATH:-$HOME/tmp/qwen4-phone/phone/chat/vocab.json.gz}"
+WEAR_APK_SRC="$ROOT_DIR/build-android-wear/QAI-WearOS.apk"
+if [ -f "$WEAR_APK_SRC" ]; then
+    cp "$WEAR_APK_SRC" "$ROOT_DIR/android/app/src/main/assets/QAI-WearOS.apk"
+fi
 if [ -f "$NORD_SRC" ]; then
     cp "$NORD_SRC" "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
     chmod 755 "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
@@ -82,7 +86,7 @@ sed 's/<manifest /<manifest package="com.qpixelai.app" /' \
     --version-name 2.0.0 \
     --java "$APK_WORK/gen" \
     -A "$ROOT_DIR/android/app/src/main/assets" \
-    -0 gz \
+    -0 gz -0 apk \
     -o "$APK_WORK/unsigned.apk" \
     "$APK_WORK/res.zip"
 
@@ -98,6 +102,8 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/DeviceToolExecutor.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ChatExporter.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ApkContentProvider.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/WearInstaller.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/OpenAiServer.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiForegroundService.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceInteractionService.java" \

@@ -828,7 +828,74 @@ public class MainActivity extends Activity {
         aBtns.addView(btnCopyCurl);
         aCard.addView(aBtns, matchWrap());
 
-        /* 4. Exports & Auto-Save Locations Card */
+        /* 4. Wear OS Watch Companion App Installer Card */
+        LinearLayout wCard = makeStudioCard(page, "Wear OS Watch App Installer");
+        TextView wDesc = makeCardText(wCard,
+                "Install QAI-WearOS.apk straight onto your paired watch—bundled offline inside this app.");
+        LinearLayout wRow1 = new LinearLayout(this);
+        wRow1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams wr1Lp = matchWrap();
+        wr1Lp.topMargin = dp(8);
+        wr1Lp.bottomMargin = dp(6);
+
+        Button btnShareWatch = QaiTheme.primaryButton(this, "Send to Watch");
+        btnShareWatch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnShareWatch.setOnClickListener(v -> {
+            try {
+                WearInstaller.shareToWatch(this);
+            } catch (Exception e) {
+                Toast.makeText(this, "Share failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+        LinearLayout.LayoutParams wb1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        wb1.rightMargin = dp(6);
+        wRow1.addView(btnShareWatch, wb1);
+
+        Button btnSaveWatch = QaiTheme.secondaryButton(this, "Save APK", QaiTheme.BORDER_STRONG, QaiTheme.CYAN);
+        btnSaveWatch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnSaveWatch.setOnClickListener(v -> {
+            try {
+                File f = WearInstaller.saveToDownloads(this);
+                wDesc.setText("✓ Saved to " + f.getAbsolutePath() + "\nUse Wear Installer 2, Bugjaeger, or ADB to push to watch.");
+                wDesc.setTextColor(QaiTheme.GREEN);
+                Toast.makeText(this, "Saved: " + f.getAbsolutePath(), Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+        wRow1.addView(btnSaveWatch, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        wCard.addView(wRow1, wr1Lp);
+
+        LinearLayout wRow2 = new LinearLayout(this);
+        wRow2.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnWatchUrl = QaiTheme.secondaryButton(this, "Copy Watch URL", QaiTheme.BORDER_STRONG, QaiTheme.TEXT_SECOND);
+        btnWatchUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnWatchUrl.setOnClickListener(v -> {
+            if (!apiServer.isRunning()) toggleApiBridge();
+            String url = "http://" + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/wear/QAI-WearOS.apk";
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI Watch APK URL", url));
+            wDesc.setText("Direct watch download URL:\n" + url);
+            wDesc.setTextColor(QaiTheme.CYAN);
+            Toast.makeText(this, "Copied watch URL!", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams wb2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        wb2.rightMargin = dp(6);
+        wRow2.addView(btnWatchUrl, wb2);
+
+        Button btnWatchAdb = QaiTheme.secondaryButton(this, "Copy ADB Cmd", QaiTheme.BORDER_STRONG, QaiTheme.TEXT_SECOND);
+        btnWatchAdb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnWatchAdb.setOnClickListener(v -> {
+            try { WearInstaller.saveToDownloads(this); } catch (Exception ignored) {}
+            String cmd = "adb install -r " + WearInstaller.PUBLIC_DOWNLOAD_PATH;
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI Watch ADB", cmd));
+            Toast.makeText(this, "Copied: " + cmd, Toast.LENGTH_LONG).show();
+        });
+        wRow2.addView(btnWatchAdb, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        wCard.addView(wRow2, matchWrap());
+
+        /* 5. Exports & Auto-Save Locations Card */
         LinearLayout eCard = makeStudioCard(page, "Save Locations & Chat Export");
         studioPathsText = makeCardText(eCard, "");
         studioImgDirIn = makeDarkInput(imageSaveDir, "Auto-save folder for images");

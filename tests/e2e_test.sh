@@ -26,6 +26,8 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$TEST_CLS" \
     android/app/src/main/java/com/qpixelai/app/DeviceToolExecutor.java \
     android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java \
     android/app/src/main/java/com/qpixelai/app/ChatExporter.java \
+    android/app/src/main/java/com/qpixelai/app/ApkContentProvider.java \
+    android/app/src/main/java/com/qpixelai/app/WearInstaller.java \
     android/app/src/main/java/com/qpixelai/app/OpenAiServer.java \
     tests/java/QaiE2eTest.java
 
@@ -44,7 +46,7 @@ fi
 echo ""
 echo "[4/4] Inspecting APK binaries, icons, and VoiceInteractionService manifest..."
 APK_LIST="$(unzip -l "$APK")"
-for req in "lib/arm64-v8a/libqpixel_jni.so" "lib/arm64-v8a/libqwen4_nord.so" "lib/arm64-v8a/libqai_sd.so" "assets/qwen4_vocab.json.gz" "ic_launcher.png" "qai_logo.png" "voice_interaction_service.xml"; do
+for req in "lib/arm64-v8a/libqpixel_jni.so" "lib/arm64-v8a/libqwen4_nord.so" "lib/arm64-v8a/libqai_sd.so" "assets/qwen4_vocab.json.gz" "assets/QAI-WearOS.apk" "ic_launcher.png" "qai_logo.png" "voice_interaction_service.xml"; do
     echo "$APK_LIST" | grep -q "$req" || { echo "[FAIL] Missing $req in $APK"; exit 1; }
     echo "  ✓ Verified in APK: $req"
 done

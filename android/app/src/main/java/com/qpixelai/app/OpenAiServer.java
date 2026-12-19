@@ -175,6 +175,12 @@ public class OpenAiServer {
                 return;
             }
 
+            /* Direct LAN download of the bundled Wear OS companion APK (no API key required) */
+            if ("GET".equals(method) && "/wear/QAI-WearOS.apk".equals(path)) {
+                handleWearApkDownload(out);
+                return;
+            }
+
             /* Health check is always open */
             if ("GET".equals(method) && "/health".equals(path)) {
                 JSONObject h = new JSONObject();
@@ -265,6 +271,27 @@ public class OpenAiServer {
             sendJson(out, 404, "{\"error\":{\"message\":" + JSONObject.quote("Not found: " + path) + "}}");
         } catch (Exception ignored) {
         }
+    }
+
+    private void handleWearApkDownload(OutputStream out) throws Exception {
+        if (appContext == null) {
+            sendJson(out, 404, "{\"error\":{\"message\":\"Watch APK unavailable in headless mode\"}}");
+            return;
+        }
+        File apkFile = WearInstaller.extractToInternal(appContext);
+        byte[] hdr = ("HTTP/1.1 200 OK\r\n"
+                + corsHeaders()
+                + "Content-Type: application/vnd.android.package-archive\r\n"
+                + "Content-Disposition: attachment; filename=\"QAI-WearOS.apk\"\r\n"
+                + "Content-Length: " + apkFile.length() + "\r\n"
+                + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+        out.write(hdr);
+        try (FileInputStream fis = new FileInputStream(apkFile)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        out.flush();
     }
 
     private void handleWearQuery(OutputStream out, String bodyStr) throws Exception {
