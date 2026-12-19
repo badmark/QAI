@@ -838,15 +838,9 @@ public class MainActivity extends Activity {
         wr1Lp.topMargin = dp(8);
         wr1Lp.bottomMargin = dp(6);
 
-        Button btnShareWatch = QaiTheme.primaryButton(this, "Send to Watch");
+        Button btnShareWatch = QaiTheme.primaryButton(this, "Install on Watch");
         btnShareWatch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        btnShareWatch.setOnClickListener(v -> {
-            try {
-                WearInstaller.shareToWatch(this);
-            } catch (Exception e) {
-                Toast.makeText(this, "Share failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        });
+        btnShareWatch.setOnClickListener(v -> showWatchInstallGuide(wDesc));
         LinearLayout.LayoutParams wb1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         wb1.rightMargin = dp(6);
         wRow1.addView(btnShareWatch, wb1);
@@ -1632,6 +1626,59 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
             }
         }
+    }
+
+    private void showWatchInstallGuide(TextView wDesc) {
+        try {
+            File saved = WearInstaller.saveToDownloads(this);
+            wDesc.setText("✓ Saved to " + saved.getAbsolutePath());
+            wDesc.setTextColor(QaiTheme.GREEN);
+        } catch (Exception e) {
+            Toast.makeText(this, "Failed to extract APK: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        String sideloaderPkg = WearInstaller.findInstalledSideloader(this);
+        if (sideloaderPkg != null) {
+            Toast.makeText(this, "APK saved to Downloads — select QAI-WearOS.apk inside sideloader", Toast.LENGTH_LONG).show();
+            WearInstaller.launchSideloader(this, sideloaderPkg);
+            return;
+        }
+
+        if (!apiServer.isRunning()) toggleApiBridge();
+        String watchUrl = "http://" + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/wear/QAI-WearOS.apk";
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(8));
+
+        TextView msg = new TextView(this);
+        msg.setTextColor(QaiTheme.TEXT_PRIMARY);
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        msg.setLineSpacing(dp(3), 1f);
+        msg.setText("Android doesn't allow direct silent installs to Wear OS watches.\n\n"
+                + "QAI-WearOS.apk is already saved to:\n"
+                + "/sdcard/Download/QAI-WearOS.apk\n\n"
+                + "Fastest ways to install on your watch:\n"
+                + "1. Tap 'Get Wear Installer 2' below, enable Wireless debugging on your watch, and pick QAI-WearOS.apk.\n"
+                + "2. Or download directly on your watch browser:\n" + watchUrl + "\n"
+                + "3. Or from PC: adb install -r QAI-WearOS.apk");
+        msg.setTextIsSelectable(true);
+        box.addView(msg);
+
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Install Q AI on Wear OS Watch")
+                .setView(box)
+                .setNeutralButton("Share APK", (d, w) -> {
+                    try { WearInstaller.shareToWatch(this); } catch (Exception ignored) {}
+                })
+                .setNegativeButton("Copy URL", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI Watch URL", watchUrl));
+                    Toast.makeText(this, "Copied: " + watchUrl, Toast.LENGTH_LONG).show();
+                })
+                .setPositiveButton("Get Wear Installer 2", (d, w) -> WearInstaller.openPlayStoreWearInstaller(this))
+                .show();
     }
 
     private void openDefaultAssistantSettings() {

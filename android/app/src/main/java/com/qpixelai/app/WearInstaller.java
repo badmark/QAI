@@ -57,7 +57,49 @@ public final class WearInstaller {
         return dst;
     }
 
-    /** Opens the Android Share sheet with the APK so you can send it straight to your watch or sideload tool. */
+    /**
+     * Checks whether a known Wear OS wireless-ADB sideloader app is installed on the phone
+     * (e.g., Wear Installer 2, Bugjaeger, Easy Fire Tools). Returns package name or null.
+     */
+    public static String findInstalledSideloader(Context ctx) {
+        String[] candidates = new String[] {
+                "org.freepoc.wearinstaller2",
+                "org.freepoc.wearinstaller",
+                "eu.sisik.hackendebug",
+                "eu.sisik.hackendebug.full",
+                "de.agondev.easyfiretools"
+        };
+        for (String pkg : candidates) {
+            if (ctx.getPackageManager().getLaunchIntentForPackage(pkg) != null) {
+                return pkg;
+            }
+        }
+        return null;
+    }
+
+    /** Launches a detected Wear OS sideloader app directly (no generic chooser dialog). */
+    public static boolean launchSideloader(Context ctx, String pkg) {
+        Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (launch == null) return false;
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(launch);
+        return true;
+    }
+
+    /** Opens Google Play listing for Wear Installer 2 (free, no-PC Wear OS APK installer). */
+    public static void openPlayStoreWearInstaller(Context ctx) {
+        try {
+            ctx.startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("market://details?id=org.freepoc.wearinstaller2"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            ctx.startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/apps/details?id=org.freepoc.wearinstaller2"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
+    }
+
+    /** Opens the Android Share sheet with the APK as an optional fallback. */
     public static void shareToWatch(Context ctx) throws Exception {
         extractToInternal(ctx);
         Uri uri = ApkContentProvider.uriFor(ctx.getPackageName(), WATCH_APK_NAME);

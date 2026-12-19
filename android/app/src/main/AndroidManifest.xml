@@ -23,6 +23,11 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <package android:name="org.freepoc.wearinstaller2" />
+        <package android:name="org.freepoc.wearinstaller" />
+        <package android:name="eu.sisik.hackendebug" />
+        <package android:name="eu.sisik.hackendebug.full" />
+        <package android:name="de.agondev.easyfiretools" />
     </queries>
 
     <application
