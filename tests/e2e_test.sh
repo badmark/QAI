@@ -22,6 +22,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$TEST_CLS" \
     tests/java/org/json/JSONObject.java \
     tests/java/org/json/JSONArray.java \
     android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java \
+    android/app/src/main/java/com/qpixelai/app/Qwen4VisionRuntime.java \
     android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java \
     android/app/src/main/java/com/qpixelai/app/DeviceToolExecutor.java \
     android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java \
@@ -46,7 +47,7 @@ fi
 echo ""
 echo "[4/4] Inspecting APK binaries, icons, and VoiceInteractionService manifest..."
 APK_LIST="$(unzip -l "$APK")"
-for req in "lib/arm64-v8a/libqpixel_jni.so" "lib/arm64-v8a/libqwen4_nord.so" "lib/arm64-v8a/libqai_sd.so" "assets/qwen4_vocab.json.gz" "assets/QAI-WearOS.apk" "ic_launcher.png" "qai_logo.png" "voice_interaction_service.xml"; do
+for req in "lib/arm64-v8a/libqpixel_jni.so" "lib/arm64-v8a/libqwen4_nord.so" "lib/arm64-v8a/libqai_vision.so" "lib/arm64-v8a/libqai_sd.so" "assets/qwen4_vocab.json.gz" "assets/QAI-WearOS.apk" "ic_launcher.png" "qai_logo.png" "voice_interaction_service.xml"; do
     echo "$APK_LIST" | grep -q "$req" || { echo "[FAIL] Missing $req in $APK"; exit 1; }
     echo "  ✓ Verified in APK: $req"
 done

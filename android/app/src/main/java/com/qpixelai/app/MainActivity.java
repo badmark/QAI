@@ -41,6 +41,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -57,6 +59,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MainActivity extends Activity {
     public static final String EXTRA_LAUNCH_VOICE_ASSIST = "com.qpixelai.app.VOICE_ASSIST";
     private static final int REQ_AUDIO_PERM = 2001;
+    private static final int REQ_PICK_IMAGE = 2002;
 
     /* Device identity constants (customized per fork: QAI-P11 vs QAI-S25) */
     private static final String APP_BRAND    = "QAI-P11";
@@ -113,8 +116,13 @@ public class MainActivity extends Activity {
     private ProgressBar heroProgress;
     private Button btnHeroAction;
     private EditText promptInput;
+    private Button btnAttach;
     private Button btnMic;
     private Button btnSend;
+    private LinearLayout attachPreviewBar;
+    private ImageView attachThumb;
+    private TextView attachLabel;
+    private File pendingImageFile = null;
 
     /* Voice Tab views */
     private QaiOrbView voiceOrb;
@@ -468,15 +476,51 @@ public class MainActivity extends Activity {
         page.addView(chatScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        /* Floating Glass Pill Composer */
+        /* Floating Glass Pill Composer with Photo Preview Chip */
         LinearLayout composerWrap = new LinearLayout(this);
+        composerWrap.setOrientation(LinearLayout.VERTICAL);
         composerWrap.setPadding(dp(12), dp(6), dp(12), dp(10));
+
+        attachPreviewBar = new LinearLayout(this);
+        attachPreviewBar.setOrientation(LinearLayout.HORIZONTAL);
+        attachPreviewBar.setGravity(Gravity.CENTER_VERTICAL);
+        attachPreviewBar.setBackground(QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.CYAN, 14));
+        attachPreviewBar.setPadding(dp(8), dp(6), dp(10), dp(6));
+        attachPreviewBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams apLp = matchWrap();
+        apLp.bottomMargin = dp(6);
+
+        attachThumb = new ImageView(this);
+        attachThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        thLp.rightMargin = dp(10);
+        attachPreviewBar.addView(attachThumb, thLp);
+
+        attachLabel = new TextView(this);
+        attachLabel.setText("Image attached for Qwen4 Vision");
+        attachLabel.setTextColor(QaiTheme.TEXT_SECOND);
+        attachLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        attachPreviewBar.addView(attachLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnClearImg = QaiTheme.secondaryButton(this, "×", QaiTheme.BORDER, QaiTheme.TEXT_PRIMARY);
+        btnClearImg.setPadding(dp(10), dp(4), dp(10), dp(4));
+        btnClearImg.setOnClickListener(v -> clearAttachedImage());
+        attachPreviewBar.addView(btnClearImg);
+        composerWrap.addView(attachPreviewBar, apLp);
 
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setBackground(QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.BORDER_STRONG, 28));
         pill.setPadding(dp(6), dp(5), dp(6), dp(5));
+
+        btnAttach = QaiTheme.secondaryButton(this, "📷", QaiTheme.BORDER, QaiTheme.TEXT_PRIMARY);
+        btnAttach.setBackground(QaiTheme.rippleCard(this, QaiTheme.BG_CARD_ALT, QaiTheme.BORDER, 20));
+        btnAttach.setPadding(0, 0, 0, 0);
+        btnAttach.setOnClickListener(v -> openImagePicker());
+        LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        attLp.rightMargin = dp(4);
+        pill.addView(btnAttach, attLp);
 
         btnMic = QaiTheme.secondaryButton(this, "🎙", QaiTheme.BORDER, QaiTheme.TEXT_PRIMARY);
         btnMic.setBackground(QaiTheme.rippleCard(this, QaiTheme.BG_CARD_ALT, QaiTheme.BORDER, 20));
@@ -1341,9 +1385,51 @@ public class MainActivity extends Activity {
             return;
         }
         String text = promptInput.getText().toString().trim();
-        if (text.isEmpty()) return;
+        if (text.isEmpty() && pendingImageFile == null) return;
+        if (text.isEmpty() && pendingImageFile != null) text = "Describe this image clearly.";
         promptInput.setText("");
         handleUserInput(text);
+    }
+
+    private void openImagePicker() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("image/*");
+        startActivityForResult(pick, REQ_PICK_IMAGE);
+    }
+
+    private void clearAttachedImage() {
+        pendingImageFile = null;
+        if (attachPreviewBar != null) attachPreviewBar.setVisibility(View.GONE);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            try {
+                File tmpDir = new File(getCacheDir(), "qai_vision_pick");
+                if (!tmpDir.exists()) tmpDir.mkdirs();
+                File rawFile = new File(tmpDir, "pick_" + System.currentTimeMillis() + ".img");
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     FileOutputStream out = new FileOutputStream(rawFile)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                File prepared = Qwen4VisionRuntime.prepareImageFile(this, rawFile);
+                rawFile.delete();
+                pendingImageFile = prepared;
+                Bitmap thumb = BitmapFactory.decodeFile(prepared.getAbsolutePath());
+                if (thumb != null) attachThumb.setImageBitmap(thumb);
+                attachLabel.setText("Photo ready · Ask a question about it");
+                attachPreviewBar.setVisibility(View.VISIBLE);
+                switchTab(TAB_CHAT);
+            } catch (Exception e) {
+                Toast.makeText(this, "Could not load image: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private void handleUserInput(String text) {
@@ -1378,35 +1464,76 @@ public class MainActivity extends Activity {
             return;
         }
 
+        final File attachedPhoto = pendingImageFile;
+        clearAttachedImage();
+
         emptyHero.setVisibility(View.GONE);
         generating = true;
         btnSend.setText("■");
         btnSend.setBackground(QaiTheme.rippleCard(this, QaiTheme.RED, QaiTheme.RED, 20));
         if (voiceOrb != null) voiceOrb.setState(QaiOrbView.STATE_THINKING);
-        if (voiceStateLabel != null) voiceStateLabel.setText("Thinking...");
+        if (voiceStateLabel != null) voiceStateLabel.setText(attachedPhoto != null ? "Analyzing photo..." : "Thinking...");
 
-        addBubble(text, true);
-        chatHistory.add(new ChatExporter.ChatTurn("You", text, null, null));
-        final BubbleViews ab = addBubble("Thinking...", false);
+        BubbleViews userBv = addBubble(text, true);
+        if (attachedPhoto != null) {
+            Bitmap ubmp = BitmapFactory.decodeFile(attachedPhoto.getAbsolutePath());
+            if (ubmp != null) {
+                ImageView uiv = new ImageView(this);
+                uiv.setImageBitmap(ubmp);
+                uiv.setAdjustViewBounds(true);
+                uiv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(210), dp(210));
+                uLp.topMargin = dp(6);
+                userBv.bubble.addView(uiv, 0, uLp);
+            }
+        }
+        chatHistory.add(new ChatExporter.ChatTurn("You", text,
+                attachedPhoto != null ? attachedPhoto.getAbsolutePath() : null, null));
+        final BubbleViews ab = addBubble(attachedPhoto != null ? "Encoding image with Qwen4 Vision..." : "Thinking...", false);
 
         executor.execute(() -> {
+            List<Qwen4VisionRuntime.ImageEmbedding> imgEmbeds = new ArrayList<>();
+            if (attachedPhoto != null) {
+                try {
+                    File packDir = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR).dir;
+                    Qwen4VisionRuntime.ImageEmbedding emb = Qwen4VisionRuntime.encodeImage(
+                            getApplicationContext(), packDir, attachedPhoto, Qwen4VisionRuntime.DEFAULT_MAX_TOKENS);
+                    imgEmbeds.add(emb);
+                    runOnUiThread(() -> ab.meta.setText(String.format(Locale.US,
+                            "Vision encoded (%dx%d = %d tokens) in %.1fs...",
+                            emb.nx, emb.ny, emb.tokenCount(), emb.encodeSec)));
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        ab.body.setText("Vision Error: " + e.getMessage());
+                        ab.body.setTextColor(QaiTheme.RED);
+                        finishGenUi();
+                    });
+                    return;
+                }
+            }
+
             Qwen4Tokenizer tok = runtime.getTokenizer();
-            if (!hasSystemPrompt) {
-                for (int id : Qwen4Tokenizer.ROLE_SYSTEM) conversationTokens.add(id);
-                conversationTokens.addAll(tok.encode(
+            /* When an image is attached, build a fresh turn prompt so exact token positions match `I <start>` */
+            List<Integer> reqTokens = !imgEmbeds.isEmpty() ? new ArrayList<>() : conversationTokens;
+            if (!hasSystemPrompt || !imgEmbeds.isEmpty()) {
+                for (int id : Qwen4Tokenizer.ROLE_SYSTEM) reqTokens.add(id);
+                reqTokens.addAll(tok.encode(
                         "You are " + APP_BRAND + ", a sleek, concise local AI assistant on a " + DEVICE_FULL + ".\n"
                         + DeviceToolExecutor.SYSTEM_TOOLS_PROMPT));
-                conversationTokens.add(Qwen4Tokenizer.IM_END);
-                conversationTokens.add(Qwen4Tokenizer.NL);
-                hasSystemPrompt = true;
+                reqTokens.add(Qwen4Tokenizer.IM_END);
+                reqTokens.add(Qwen4Tokenizer.NL);
+                if (imgEmbeds.isEmpty()) hasSystemPrompt = true;
             }
-            for (int id : Qwen4Tokenizer.ROLE_USER) conversationTokens.add(id);
-            conversationTokens.addAll(tok.encode(text));
-            conversationTokens.add(Qwen4Tokenizer.IM_END);
-            conversationTokens.add(Qwen4Tokenizer.NL);
-            for (int id : Qwen4Tokenizer.ROLE_ASSIST) conversationTokens.add(id);
+            for (int id : Qwen4Tokenizer.ROLE_USER) reqTokens.add(id);
+            for (Qwen4VisionRuntime.ImageEmbedding emb : imgEmbeds) {
+                Qwen4VisionRuntime.appendImageTokens(reqTokens, emb);
+            }
+            reqTokens.addAll(tok.encode(text));
+            reqTokens.add(Qwen4Tokenizer.IM_END);
+            reqTokens.add(Qwen4Tokenizer.NL);
+            for (int id : Qwen4Tokenizer.ROLE_ASSIST) reqTokens.add(id);
 
-            runtime.generate(new ArrayList<>(conversationTokens), 512, new Qwen4Runtime.StreamListener() {
+            runtime.generateWithImages(new ArrayList<>(reqTokens), imgEmbeds, 512, new Qwen4Runtime.StreamListener() {
                 @Override public void onPrefill(int p, int r, double s) {
                     runOnUiThread(() -> ab.meta.setText(String.format(Locale.US, "Prefill %.1fs...", s)));
                 }

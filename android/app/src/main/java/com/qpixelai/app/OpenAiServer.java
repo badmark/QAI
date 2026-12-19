@@ -10,6 +10,7 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Inet4Address;
@@ -245,7 +246,7 @@ public class OpenAiServer {
                     }
                 } catch (Exception ignored) {}
 
-                if (contentLen <= 0 || contentLen > 4 * 1024 * 1024) {
+                if (contentLen <= 0 || contentLen > 20 * 1024 * 1024) {
                     sendJson(out, 400, "{\"error\":{\"message\":\"Invalid Content-Length\"}}");
                     return;
                 }
@@ -489,10 +490,12 @@ public class OpenAiServer {
 
         Qwen4Tokenizer tok = runtime.getTokenizer();
         List<Integer> promptIds = new ArrayList<>();
+        List<Qwen4VisionRuntime.ImageEmbedding> attachedImages = new ArrayList<>();
+        File packDir = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR).dir;
+
         for (int i = 0; i < messages.length(); i++) {
             JSONObject msg = messages.getJSONObject(i);
             String role = msg.optString("role", "user");
-            String content = msg.optString("content", "");
             if ("system".equals(role)) {
                 for (int id : Qwen4Tokenizer.ROLE_SYSTEM) promptIds.add(id);
             } else if ("assistant".equals(role)) {
@@ -500,7 +503,40 @@ public class OpenAiServer {
             } else {
                 for (int id : Qwen4Tokenizer.ROLE_USER) promptIds.add(id);
             }
-            promptIds.addAll(tok.encode(content));
+
+            Object rawContent = msg.opt("content");
+            if (rawContent instanceof JSONArray && appContext != null) {
+                JSONArray parts = (JSONArray) rawContent;
+                for (int pIdx = 0; pIdx < parts.length(); pIdx++) {
+                    JSONObject part = parts.getJSONObject(pIdx);
+                    String type = part.optString("type", "text");
+                    if ("image_url".equals(type)) {
+                        JSONObject imgObj = part.optJSONObject("image_url");
+                        String dataUrl = (imgObj != null) ? imgObj.optString("url", "") : "";
+                        if (dataUrl.startsWith("data:image/") && dataUrl.contains("base64,")) {
+                            String b64 = dataUrl.substring(dataUrl.indexOf("base64,") + 7);
+                            byte[] imgBytes = Base64.decode(b64, Base64.DEFAULT);
+                            File tmpDir = new File(appContext.getCacheDir(), "qai_vision_api");
+                            if (!tmpDir.exists()) tmpDir.mkdirs();
+                            File tmpImg = new File(tmpDir, "api_" + System.currentTimeMillis() + "_" + pIdx + ".jpg");
+                            try (FileOutputStream fos = new FileOutputStream(tmpImg)) {
+                                fos.write(imgBytes);
+                            }
+                            File prepared = Qwen4VisionRuntime.prepareImageFile(appContext, tmpImg);
+                            Qwen4VisionRuntime.ImageEmbedding emb = Qwen4VisionRuntime.encodeImage(
+                                    appContext, packDir, prepared, Qwen4VisionRuntime.DEFAULT_MAX_TOKENS);
+                            Qwen4VisionRuntime.appendImageTokens(promptIds, emb);
+                            attachedImages.add(emb);
+                        }
+                    } else {
+                        String textPart = part.optString("text", "");
+                        if (!textPart.isEmpty()) promptIds.addAll(tok.encode(textPart));
+                    }
+                }
+            } else {
+                String content = msg.optString("content", "");
+                promptIds.addAll(tok.encode(content));
+            }
             promptIds.add(Qwen4Tokenizer.IM_END);
             promptIds.add(Qwen4Tokenizer.NL);
         }
@@ -520,7 +556,7 @@ public class OpenAiServer {
                 out.flush();
 
                 final String[] prevText = new String[] { "" };
-                runtime.generate(promptIds, maxTokens, new Qwen4Runtime.StreamListener() {
+                runtime.generateWithImages(promptIds, attachedImages, maxTokens, new Qwen4Runtime.StreamListener() {
                     @Override
                     public void onPrefill(int promptTokens, int reusedTokens, double prefillSec) {}
 
@@ -562,7 +598,7 @@ public class OpenAiServer {
                 final Qwen4Runtime.GenStats[] finalStats = new Qwen4Runtime.GenStats[1];
                 final String[] errMsg = new String[] { null };
 
-                runtime.generate(promptIds, maxTokens, new Qwen4Runtime.StreamListener() {
+                runtime.generateWithImages(promptIds, attachedImages, maxTokens, new Qwen4Runtime.StreamListener() {
                     @Override
                     public void onPrefill(int promptTokens, int reusedTokens, double prefillSec) {}
 

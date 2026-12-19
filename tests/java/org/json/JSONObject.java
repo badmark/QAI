@@ -21,6 +21,7 @@ public class JSONObject {
     public JSONObject put(String key, long val)   { map.put(key, val); return this; }
     public JSONObject put(String key, double val) { map.put(key, val); return this; }
     public JSONObject put(String key, boolean val){ map.put(key, val); return this; }
+    public Object opt(String k)                   { return map.get(k); }
     public String optString(String k, String def) { Object v = map.get(k); return v != null ? v.toString() : def; }
     public int optInt(String k, int def)          { Object v = map.get(k); return v instanceof Number ? ((Number) v).intValue() : def; }
     public boolean optBoolean(String k, boolean d){ Object v = map.get(k); return v instanceof Boolean ? (Boolean) v : d; }

@@ -269,6 +269,12 @@ public class Qwen4Runtime {
     }
 
     public void generate(List<Integer> promptIds, int maxNewTokens, StreamListener listener) {
+        generateWithImages(promptIds, null, maxNewTokens, listener);
+    }
+
+    public void generateWithImages(List<Integer> promptIds,
+                                   List<Qwen4VisionRuntime.ImageEmbedding> images,
+                                   int maxNewTokens, StreamListener listener) {
         synchronized (genLock) {
             if (!isReady()) {
                 listener.onError("Qwen4-35B-A3B is not loaded yet.");
@@ -276,7 +282,14 @@ public class Qwen4Runtime {
             }
             cancelled = false;
             try {
-                StringBuilder req = new StringBuilder(promptIds.size() * 7 + 32);
+                StringBuilder req = new StringBuilder(promptIds.size() * 7 + 128);
+                if (images != null) {
+                    for (Qwen4VisionRuntime.ImageEmbedding img : images) {
+                        if (img != null && img.embFile != null && img.embFile.isFile()) {
+                            req.append(img.toServeLine());
+                        }
+                    }
+                }
                 req.append("G ").append(maxNewTokens).append(' ').append(promptIds.size());
                 for (int id : promptIds) {
                     req.append(' ').append(id);

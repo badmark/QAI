@@ -37,6 +37,7 @@ mkdir -p "$OUT_DIR/lib/arm64-v8a" "$APK_WORK/gen" "$APK_WORK/classes" "$APK_WORK
 
 # 1. Stage real Qwen4-35B-A3B engine binary, stable-diffusion.cpp binary & BPE vocab
 NORD_SRC="${QWEN4_PACK_DIR:-$HOME/tmp/qwen4-pack}/nord-r13"
+VIS_SRC="${QWEN4_PACK_DIR:-$HOME/tmp/qwen4-pack}/nordvis-android"
 SD_SRC="$ROOT_DIR/build/sd-android-arm64/bin/sd-cli"
 VOCAB_SRC="${QWEN4_VOCAB_PATH:-$HOME/tmp/qwen4-phone/phone/chat/vocab.json.gz}"
 WEAR_APK_SRC="$ROOT_DIR/build-android-wear/QAI-WearOS.apk"
@@ -46,6 +47,10 @@ fi
 if [ -f "$NORD_SRC" ]; then
     cp "$NORD_SRC" "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
     chmod 755 "$OUT_DIR/lib/arm64-v8a/libqwen4_nord.so"
+fi
+if [ -f "$VIS_SRC" ]; then
+    cp "$VIS_SRC" "$OUT_DIR/lib/arm64-v8a/libqai_vision.so"
+    chmod 755 "$OUT_DIR/lib/arm64-v8a/libqai_vision.so"
 fi
 if [ -f "$SD_SRC" ]; then
     cp "$SD_SRC" "$OUT_DIR/lib/arm64-v8a/libqai_sd.so"
@@ -98,6 +103,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiOrbView.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QPixelEngine.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4VisionRuntime.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/DeviceToolExecutor.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java" \
@@ -117,6 +123,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
 cp "$APK_WORK/dex/classes.dex" "$APK_WORK/classes.dex"
 (cd "$APK_WORK" && zip -q -u unsigned.apk classes.dex)
 SO_LIST="lib/arm64-v8a/libqpixel_jni.so lib/arm64-v8a/libqwen4_nord.so"
+[ -f "$OUT_DIR/lib/arm64-v8a/libqai_vision.so" ] && SO_LIST="$SO_LIST lib/arm64-v8a/libqai_vision.so"
 [ -f "$OUT_DIR/lib/arm64-v8a/libqai_sd.so" ] && SO_LIST="$SO_LIST lib/arm64-v8a/libqai_sd.so"
 (cd "$OUT_DIR" && zip -q -0 -u "$APK_WORK/unsigned.apk" $SO_LIST)
 
