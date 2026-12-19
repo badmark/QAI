@@ -19,10 +19,12 @@ public class JSONObject {
     public JSONObject put(String key, Object val) { map.put(key, val); return this; }
     public JSONObject put(String key, int val)    { map.put(key, val); return this; }
     public JSONObject put(String key, long val)   { map.put(key, val); return this; }
+    public JSONObject put(String key, double val) { map.put(key, val); return this; }
     public JSONObject put(String key, boolean val){ map.put(key, val); return this; }
     public String optString(String k, String def) { Object v = map.get(k); return v != null ? v.toString() : def; }
     public int optInt(String k, int def)          { Object v = map.get(k); return v instanceof Number ? ((Number) v).intValue() : def; }
     public boolean optBoolean(String k, boolean d){ Object v = map.get(k); return v instanceof Boolean ? (Boolean) v : d; }
+    public JSONObject optJSONObject(String k)     { Object v = map.get(k); return v instanceof JSONObject ? (JSONObject) v : null; }
     public JSONArray optJSONArray(String k)       { Object v = map.get(k); return v instanceof JSONArray ? (JSONArray) v : null; }
     public JSONArray getJSONArray(String k)       { JSONArray a = optJSONArray(k); if (a == null) throw new RuntimeException("Missing " + k); return a; }
 

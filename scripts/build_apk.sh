@@ -90,12 +90,16 @@ sed 's/<manifest /<manifest package="com.qpixelai.app" /' \
 echo "[QPixelAI] Compiling Java UI, Qwen4Tokenizer & Qwen4Runtime..."
 javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$APK_WORK/gen/com/qpixelai/app/R.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiTheme.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiOrbView.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QPixelEngine.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/DeviceToolExecutor.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ChatExporter.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/OpenAiServer.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiForegroundService.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceInteractionService.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceInteractionSessionService.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/MainActivity.java"

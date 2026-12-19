@@ -183,6 +183,7 @@ public class OpenAiServer {
                 h.put("model", MODEL_ID);
                 h.put("model_loaded", runtime.isReady());
                 h.put("auth_required", isAuthEnabled());
+                h.put("wear_bridge", true);
                 sendJson(out, 200, h.toString());
                 return;
             }
@@ -213,8 +214,24 @@ public class OpenAiServer {
                 return;
             }
 
+            if ("GET".equals(method) && "/v1/wear/status".equals(path)) {
+                JSONObject st = new JSONObject();
+                st.put("status", "ok");
+                st.put("device", deviceLabel);
+                st.put("model", MODEL_ID);
+                st.put("model_loaded", runtime.isReady());
+                st.put("hot_experts", runtime.getHotExperts());
+                st.put("ram_free_gb", Math.round(Qwen4Runtime.readAvailableRamGb() * 10.0) / 10.0);
+                st.put("tools_enabled", true);
+                st.put("ip", getLocalIpAddress());
+                st.put("port", port);
+                sendJson(out, 200, st.toString());
+                return;
+            }
+
             if ("POST".equals(method) && ("/v1/chat/completions".equals(path) || "/chat/completions".equals(path)
-                    || "/v1/images/generations".equals(path) || "/images/generations".equals(path))) {
+                    || "/v1/images/generations".equals(path) || "/images/generations".equals(path)
+                    || "/v1/wear/query".equals(path))) {
                 int contentLen = 0;
                 try {
                     if (headers.containsKey("content-length")) {
@@ -237,6 +254,8 @@ public class OpenAiServer {
                 String bodyStr = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
                 if (path.contains("/images/generations")) {
                     handleImageGeneration(out, bodyStr);
+                } else if (path.equals("/v1/wear/query")) {
+                    handleWearQuery(out, bodyStr);
                 } else {
                     handleChatCompletions(out, bodyStr);
                 }
@@ -246,6 +265,100 @@ public class OpenAiServer {
             sendJson(out, 404, "{\"error\":{\"message\":" + JSONObject.quote("Not found: " + path) + "}}");
         } catch (Exception ignored) {
         }
+    }
+
+    private void handleWearQuery(OutputStream out, String bodyStr) throws Exception {
+        JSONObject req;
+        try {
+            req = new JSONObject(bodyStr);
+        } catch (Exception e) {
+            sendJson(out, 400, "{\"error\":{\"message\":\"Invalid JSON body\"}}");
+            return;
+        }
+
+        String prompt = req.optString("prompt", "").trim();
+        boolean execTools = req.optBoolean("execute_tools", true);
+        if (prompt.isEmpty()) {
+            sendJson(out, 400, "{\"error\":{\"message\":\"'prompt' is required\"}}");
+            return;
+        }
+
+        /* 1. Try instant local device action tool call first (works even before Qwen4 is loaded!) */
+        if (execTools && appContext != null) {
+            DeviceToolExecutor.ToolResult direct = DeviceToolExecutor.tryDirectCommand(appContext, prompt);
+            if (direct.matched && direct.imagePrompt == null) {
+                JSONObject resp = new JSONObject();
+                resp.put("reply", direct.summary);
+                resp.put("tool_executed", direct.toolName);
+                resp.put("tool_result", direct.summary);
+                resp.put("device", deviceLabel);
+                resp.put("tok_per_sec", 0);
+                sendJson(out, 200, resp.toString());
+                return;
+            }
+        }
+
+        /* 2. Query phone's local Qwen4-35B-A3B model */
+        if (!runtime.isReady()) {
+            sendJson(out, 503,
+                    "{\"error\":{\"message\":\"Qwen4-35B-A3B is not loaded on the phone yet. Open QAI on your phone and tap Load.\"}}");
+            return;
+        }
+
+        Qwen4Tokenizer tok = runtime.getTokenizer();
+        List<Integer> promptIds = new ArrayList<>();
+        for (int id : Qwen4Tokenizer.ROLE_SYSTEM) promptIds.add(id);
+        promptIds.addAll(tok.encode("You are QAI, a concise voice assistant answering on a Wear OS watch via "
+                + deviceLabel + ". Keep replies short and natural for speech.\n" + DeviceToolExecutor.SYSTEM_TOOLS_PROMPT));
+        promptIds.add(Qwen4Tokenizer.IM_END);
+        promptIds.add(Qwen4Tokenizer.NL);
+        for (int id : Qwen4Tokenizer.ROLE_USER) promptIds.add(id);
+        promptIds.addAll(tok.encode(prompt));
+        promptIds.add(Qwen4Tokenizer.IM_END);
+        promptIds.add(Qwen4Tokenizer.NL);
+        for (int id : Qwen4Tokenizer.ROLE_ASSIST) promptIds.add(id);
+
+        final String[] finalText = new String[] { "" };
+        final Qwen4Runtime.GenStats[] finalStats = new Qwen4Runtime.GenStats[1];
+        final String[] errMsg = new String[] { null };
+
+        synchronized (runtime) {
+            runtime.generate(promptIds, 180, new Qwen4Runtime.StreamListener() {
+                @Override public void onPrefill(int p, int r, double s) {}
+                @Override public void onTextUpdate(String t) {}
+                @Override public void onDone(String t, List<Integer> ids, Qwen4Runtime.GenStats st) {
+                    finalText[0] = t;
+                    finalStats[0] = st;
+                }
+                @Override public void onError(String m) { errMsg[0] = m; }
+            });
+        }
+
+        if (errMsg[0] != null) {
+            sendJson(out, 500, "{\"error\":{\"message\":" + JSONObject.quote(errMsg[0]) + "}}");
+            return;
+        }
+
+        String toolExecuted = "";
+        String toolSummary = "";
+        String reply = finalText[0].trim();
+
+        if (execTools && appContext != null) {
+            DeviceToolExecutor.ToolResult tr = DeviceToolExecutor.tryExecuteModelToolCall(appContext, reply);
+            if (tr.matched) {
+                toolExecuted = tr.toolName;
+                toolSummary = tr.summary;
+                reply = tr.summary;
+            }
+        }
+
+        JSONObject resp = new JSONObject();
+        resp.put("reply", reply);
+        resp.put("tool_executed", toolExecuted);
+        resp.put("tool_result", toolSummary);
+        resp.put("device", deviceLabel);
+        resp.put("tok_per_sec", finalStats[0] != null ? Math.round(finalStats[0].tokPerSec() * 10.0) / 10.0 : 0);
+        sendJson(out, 200, resp.toString());
     }
 
     private void handleImageGeneration(OutputStream out, String bodyStr) throws Exception {

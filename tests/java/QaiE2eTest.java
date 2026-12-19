@@ -182,6 +182,9 @@ public class QaiE2eTest {
         check(httpStatus(base + "/health", "GET", null) == 200, "/health must return 200");
         String healthBody = httpBody(base + "/health", null);
         check(healthBody.contains("\"auth_required\":false"), "auth_required must be false in open mode");
+        check(healthBody.contains("\"wear_bridge\":true"), "/health must advertise wear_bridge:true");
+        check(httpStatus(base + "/v1/wear/status", "GET", null) == 200, "/v1/wear/status must return 200");
+        check(httpBody(base + "/v1/wear/status", null).contains("\"tools_enabled\":true"), "/v1/wear/status must advertise tools");
         check(httpStatus(base + "/v1/models", "GET", null) == 200, "/v1/models must return 200 without key");
         String modelsBody = httpBody(base + "/v1/models", null);
         check(modelsBody.contains("qwen4-35b-a3b"), "/v1/models must list qwen4-35b-a3b");

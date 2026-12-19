@@ -23,6 +23,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$TEST_CLS" \
     tests/java/org/json/JSONArray.java \
     android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java \
     android/app/src/main/java/com/qpixelai/app/Qwen4Runtime.java \
+    android/app/src/main/java/com/qpixelai/app/DeviceToolExecutor.java \
     android/app/src/main/java/com/qpixelai/app/ImageGenRuntime.java \
     android/app/src/main/java/com/qpixelai/app/ChatExporter.java \
     android/app/src/main/java/com/qpixelai/app/OpenAiServer.java \

@@ -2,6 +2,7 @@
 build/
 build-android-pixel11/
 build-android-s25/
+build-android-wear/
 android/build/
 android/app/build/
 android/.gradle/
