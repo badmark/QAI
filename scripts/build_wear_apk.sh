@@ -31,6 +31,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$WORK/classes" \
     "$WORK/gen/com/qai/wear/R.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiFaceView.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiIconView.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceManager.java" \
     "$ROOT_DIR/wear/src/main/java/com/qai/wear/WearMainActivity.java"
 
 "$BT_DIR/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$WORK/dex" \

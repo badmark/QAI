@@ -102,6 +102,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiTheme.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiIconView.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiFaceView.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceManager.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiOrbView.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/BootReceiver.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QPixelEngine.java" \

@@ -135,6 +135,7 @@ public class MainActivity extends Activity {
     private TextView drawerChatToggleLabel;
     private TextView drawerApiSubtitle;
     private TextView drawerImgSubtitle;
+    private TextView drawerVoiceSubtitle;
     private Switch swAutoLoad;
     private Switch swBootLaunch;
     private Switch swTts;
@@ -226,8 +227,7 @@ public class MainActivity extends Activity {
     private void initTts() {
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
-                tts.setLanguage(Locale.US);
-                tts.setSpeechRate(1.06f);
+                QaiVoiceManager.applyTo(tts, getSharedPreferences("qai_prefs", MODE_PRIVATE));
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) {
                         runOnUiThread(() -> {
@@ -631,6 +631,11 @@ public class MainActivity extends Activity {
                     if (!checked) stopSpeaking();
                     updateSpeakerUi();
                 });
+        drawerVoiceSubtitle = addDrawerRowSubtitle(body, QaiIconView.Icon.VOLUME, QaiTheme.TEXT_SECOND,
+                "AI Voice", QaiVoiceManager.summary(getSharedPreferences("qai_prefs", MODE_PRIVATE)), () -> {
+                    closeDrawer();
+                    showVoicePickerDialog();
+                });
         addDrawerRow(body, QaiIconView.Icon.MIC, QaiTheme.CYAN,
                 "Default Digital Assistant", "Choose " + APP_BRAND + " over Gemini", () -> {
                     closeDrawer();
@@ -878,6 +883,9 @@ public class MainActivity extends Activity {
         if (drawerImgSubtitle != null) {
             drawerImgSubtitle.setText("Selected: " + ImageGenRuntime.displayNameForKey(selectedImageModelKey));
         }
+        if (drawerVoiceSubtitle != null) {
+            drawerVoiceSubtitle.setText(QaiVoiceManager.summary(getSharedPreferences("qai_prefs", MODE_PRIVATE)));
+        }
         if (drawerApiSubtitle != null) {
             drawerApiSubtitle.setText(apiServer.isRunning()
                     ? ("Live on " + OpenAiServer.getLocalIpAddress() + ":" + apiServer.getPort())
@@ -951,6 +959,133 @@ public class MainActivity extends Activity {
     }
 
     /* ==================== SIDE MENU DIALOGS ==================== */
+
+    private void showVoicePickerDialog() {
+        if (!ttsReady || tts == null) {
+            Toast.makeText(this, "Text-to-Speech engine still initializing...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final SharedPreferences prefs = getSharedPreferences("qai_prefs", MODE_PRIVATE);
+        final String[] selPreset = new String[] {
+                prefs.getString(QaiVoiceManager.PREF_PRESET_ID, QaiVoiceManager.PRESETS[0].id)
+        };
+        final String[] selVoice = new String[] {
+                prefs.getString(QaiVoiceManager.PREF_VOICE_NAME, "")
+        };
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(10));
+
+        TextView pTitle = new TextView(this);
+        pTitle.setText("VOICE PERSONALITY");
+        pTitle.setTextColor(QaiTheme.TEXT_DIM);
+        pTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        pTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        pTitle.setLetterSpacing(0.10f);
+        pTitle.setPadding(0, 0, 0, dp(6));
+        box.addView(pTitle);
+
+        final List<Button> presetBtns = new ArrayList<>();
+        for (QaiVoiceManager.Preset preset : QaiVoiceManager.PRESETS) {
+            Button b = QaiTheme.secondaryButton(this, preset.label, QaiTheme.BORDER, QaiTheme.TEXT_SECOND);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            b.setOnClickListener(v -> {
+                selPreset[0] = preset.id;
+                updateVoicePresetButtons(presetBtns, selPreset[0]);
+                QaiVoiceManager.preview(tts, selVoice[0], selPreset[0]);
+            });
+            LinearLayout.LayoutParams lp = matchWrap();
+            lp.bottomMargin = dp(6);
+            box.addView(b, lp);
+            presetBtns.add(b);
+        }
+        updateVoicePresetButtons(presetBtns, selPreset[0]);
+
+        final List<android.speech.tts.Voice> voices = QaiVoiceManager.getAvailableVoices(tts);
+        TextView vTitle = new TextView(this);
+        vTitle.setText("INSTALLED VOICE (" + (voices.size() + 1) + ")");
+        vTitle.setTextColor(QaiTheme.TEXT_DIM);
+        vTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        vTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        vTitle.setLetterSpacing(0.10f);
+        vTitle.setPadding(0, dp(12), 0, dp(6));
+        box.addView(vTitle);
+
+        final List<Button> voiceBtns = new ArrayList<>();
+        final List<String> voiceNames = new ArrayList<>();
+        voiceNames.add("");
+        Button defBtn = QaiTheme.secondaryButton(this, "System Default", QaiTheme.BORDER, QaiTheme.TEXT_SECOND);
+        defBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        defBtn.setOnClickListener(v -> {
+            selVoice[0] = "";
+            updateVoiceButtons(voiceBtns, voiceNames, selVoice[0]);
+            QaiVoiceManager.preview(tts, selVoice[0], selPreset[0]);
+        });
+        LinearLayout.LayoutParams dLp = matchWrap();
+        dLp.bottomMargin = dp(6);
+        box.addView(defBtn, dLp);
+        voiceBtns.add(defBtn);
+
+        for (int i = 0; i < voices.size(); i++) {
+            final android.speech.tts.Voice vv = voices.get(i);
+            final String vName = vv.getName();
+            voiceNames.add(vName);
+            Button vb = QaiTheme.secondaryButton(this,
+                    QaiVoiceManager.friendlyVoiceLabel(vv, i), QaiTheme.BORDER, QaiTheme.TEXT_SECOND);
+            vb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            vb.setOnClickListener(v -> {
+                selVoice[0] = vName;
+                updateVoiceButtons(voiceBtns, voiceNames, selVoice[0]);
+                QaiVoiceManager.preview(tts, selVoice[0], selPreset[0]);
+            });
+            LinearLayout.LayoutParams vl = matchWrap();
+            vl.bottomMargin = dp(6);
+            box.addView(vb, vl);
+            voiceBtns.add(vb);
+        }
+        updateVoiceButtons(voiceBtns, voiceNames, selVoice[0]);
+
+        sv.addView(box);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Choose AI Voice")
+                .setView(sv)
+                .setNeutralButton("Preview", (d, w) -> {
+                    QaiVoiceManager.preview(tts, selVoice[0], selPreset[0]);
+                })
+                .setNegativeButton("Cancel", (d, w) -> QaiVoiceManager.applyTo(tts, prefs))
+                .setPositiveButton("Save", (d, w) -> {
+                    prefs.edit()
+                            .putString(QaiVoiceManager.PREF_PRESET_ID, selPreset[0])
+                            .putString(QaiVoiceManager.PREF_VOICE_NAME, selVoice[0])
+                            .apply();
+                    QaiVoiceManager.applyVoiceAndPreset(tts, selVoice[0], selPreset[0]);
+                    refreshDrawerState();
+                    Toast.makeText(this, "Voice set: " + QaiVoiceManager.summary(prefs), Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private void updateVoicePresetButtons(List<Button> btns, String selectedId) {
+        for (int i = 0; i < btns.size() && i < QaiVoiceManager.PRESETS.length; i++) {
+            boolean sel = QaiVoiceManager.PRESETS[i].id.equals(selectedId);
+            btns.get(i).setBackground(QaiTheme.rippleCard(this,
+                    sel ? QaiTheme.BLUE_DEEP : QaiTheme.BG_CARD_ALT,
+                    sel ? QaiTheme.CYAN : QaiTheme.BORDER, 10));
+            btns.get(i).setTextColor(sel ? Color.WHITE : QaiTheme.TEXT_MUTED);
+        }
+    }
+
+    private void updateVoiceButtons(List<Button> btns, List<String> names, String selectedName) {
+        for (int i = 0; i < btns.size() && i < names.size(); i++) {
+            boolean sel = names.get(i).equals(selectedName);
+            btns.get(i).setBackground(QaiTheme.rippleCard(this,
+                    sel ? QaiTheme.BLUE_DEEP : QaiTheme.BG_CARD_ALT,
+                    sel ? QaiTheme.CYAN : QaiTheme.BORDER, 10));
+            btns.get(i).setTextColor(sel ? Color.WHITE : QaiTheme.TEXT_MUTED);
+        }
+    }
 
     private void showToolsDialog() {
         ScrollView sv = new ScrollView(this);

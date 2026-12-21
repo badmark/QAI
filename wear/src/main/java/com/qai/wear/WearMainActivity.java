@@ -28,6 +28,7 @@ import android.widget.Toast;
 
 import com.qpixelai.app.QaiFaceView;
 import com.qpixelai.app.QaiIconView;
+import com.qpixelai.app.QaiVoiceManager;
 
 import org.json.JSONObject;
 
@@ -194,8 +195,7 @@ public class WearMainActivity extends Activity {
     private void initTts() {
         tts = new TextToSpeech(this, st -> {
             if (st == TextToSpeech.SUCCESS) {
-                tts.setLanguage(Locale.US);
-                tts.setSpeechRate(1.08f);
+                QaiVoiceManager.applyTo(tts, getSharedPreferences("qai_wear", MODE_PRIVATE));
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) {
                         runOnUiThread(() -> {
@@ -397,6 +397,7 @@ public class WearMainActivity extends Activity {
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Phone Bridge")
                 .setView(box)
+                .setNeutralButton("AI Voice", (d, w) -> showVoiceDialog())
                 .setNegativeButton("Close", null)
                 .setPositiveButton("Save", (d, w) -> {
                     phoneHost = hostIn.getText().toString().trim();
@@ -407,6 +408,21 @@ public class WearMainActivity extends Activity {
                             .putString("host", phoneHost).putInt("port", phonePort).putString("api_key", apiKey).apply();
                     refreshStatus();
                 })
+                .show();
+    }
+
+    private void showVoiceDialog() {
+        final SharedPreferences prefs = getSharedPreferences("qai_wear", MODE_PRIVATE);
+        int current = QaiVoiceManager.getPresetIndex(
+                prefs.getString(QaiVoiceManager.PREF_PRESET_ID, QaiVoiceManager.PRESETS[0].id));
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("AI Voice")
+                .setSingleChoiceItems(QaiVoiceManager.getPresetLabels(), current, (d, which) -> {
+                    QaiVoiceManager.Preset preset = QaiVoiceManager.PRESETS[which];
+                    prefs.edit().putString(QaiVoiceManager.PREF_PRESET_ID, preset.id).apply();
+                    if (ttsReady && tts != null) QaiVoiceManager.preview(tts, "", preset.id);
+                })
+                .setPositiveButton("Done", null)
                 .show();
     }
 
