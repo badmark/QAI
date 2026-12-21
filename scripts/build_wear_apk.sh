@@ -21,14 +21,16 @@ sed 's/<manifest /<manifest package="com.qai.wear" /' \
     --manifest "$WORK/AndroidManifest.xml" \
     --min-sdk-version 30 \
     --target-sdk-version 35 \
-    --version-code 1 \
-    --version-name 2.2.0-wear \
+    --version-code 2 \
+    --version-name 2.3.0-wear \
     --java "$WORK/gen" \
     -o "$WORK/unsigned.apk" \
     "$WORK/res.zip"
 
 javac --release 17 -cp "$ANDROID_JAR" -d "$WORK/classes" \
     "$WORK/gen/com/qai/wear/R.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiFaceView.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiIconView.java" \
     "$ROOT_DIR/wear/src/main/java/com/qai/wear/WearMainActivity.java"
 
 "$BT_DIR/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$WORK/dex" \

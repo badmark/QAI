@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
@@ -16,14 +15,19 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.widget.Button;
+import android.view.View;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.qpixelai.app.QaiFaceView;
+import com.qpixelai.app.QaiIconView;
 
 import org.json.JSONObject;
 
@@ -40,16 +44,17 @@ import java.util.concurrent.Executors;
 
 /**
  * Q AI Wear OS Watch Companion App.
- * Queries the local Qwen4-35B-A3B model and triggers device tool actions running
- * on your paired Pixel 11 Pro (QAI-P11) or Galaxy S25 (QAI-S25) over Wi-Fi / Tailscale.
- * Auto-discovers the phone using NSD (`_qai._tcp.`).
+ * Minimalist OLED eyes-to-wave interface matching QAI-P11 and QAI-S25 with custom
+ * vector icons and zero emojis. Queries the local Qwen4-35B-A3B model and triggers
+ * device tool actions running on your paired phone over Wi-Fi / Tailscale.
  */
 public class WearMainActivity extends Activity {
     private static final int REQ_MIC = 3001;
     private static final int COL_BG = 0xFF000000;
-    private static final int COL_BLUE = 0xFF3B82F6;
-    private static final int COL_CYAN = 0xFF06B6D4;
+    private static final int COL_SURFACE = 0xFF0E1726;
+    private static final int COL_CYAN = 0xFF22D3EE;
     private static final int COL_GREEN = 0xFF10B981;
+    private static final int COL_RED = 0xFFEF4444;
     private static final int COL_TEXT = 0xFFF8FAFC;
     private static final int COL_MUTED = 0xFF94A3B8;
 
@@ -59,6 +64,7 @@ public class WearMainActivity extends Activity {
     private boolean speakReplies = true;
     private SpeechRecognizer sr;
     private boolean listening = false;
+    private boolean querying = false;
 
     private String phoneHost = "";
     private int phonePort = 8080;
@@ -67,9 +73,13 @@ public class WearMainActivity extends Activity {
     private NsdManager nsd;
     private NsdManager.DiscoveryListener discListener;
 
+    private View statusDot;
     private TextView statusText;
-    private Button orbBtn;
+    private QaiFaceView faceView;
     private TextView replyText;
+    private FrameLayout micBtnWrap;
+    private QaiIconView micIcon;
+    private QaiIconView spkIcon;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -82,10 +92,11 @@ public class WearMainActivity extends Activity {
 
         initTts();
         buildWatchUi();
+        refreshStatus();
         startPhoneDiscovery();
 
         if (Intent.ACTION_ASSIST.equals(getIntent().getAction())) {
-            orbBtn.postDelayed(this::toggleListen, 250);
+            faceView.postDelayed(this::toggleListen, 250);
         }
     }
 
@@ -97,48 +108,87 @@ public class WearMainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(14), dp(18), dp(14), dp(22));
+        root.setPadding(dp(12), dp(14), dp(12), dp(20));
+
+        /* Compact connection indicator with real dot (no emoji/glyph) */
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER);
+        statusDot = new View(this);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        dLp.rightMargin = dp(5);
+        statusRow.addView(statusDot, dLp);
 
         statusText = new TextView(this);
-        statusText.setText(phoneHost.isEmpty() ? "Searching for phone..." : ("● " + phoneHost + ":" + phonePort));
-        statusText.setTextColor(phoneHost.isEmpty() ? COL_MUTED : COL_GREEN);
-        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        statusText.setGravity(Gravity.CENTER);
-        root.addView(statusText);
+        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        statusText.setSingleLine(true);
+        statusRow.addView(statusText);
+        root.addView(statusRow);
 
-        orbBtn = new Button(this);
-        orbBtn.setText("Q\nTap");
-        orbBtn.setAllCaps(false);
-        orbBtn.setTextColor(Color.WHITE);
-        orbBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        orbBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-        orbBtn.setBackground(roundGrad(COL_BLUE, COL_CYAN, dp(48)));
-        LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(dp(92), dp(92));
-        oLp.topMargin = dp(10);
-        oLp.bottomMargin = dp(10);
-        orbBtn.setOnClickListener(v -> toggleListen());
-        root.addView(orbBtn, oLp);
+        /* Cute OLED Eyes / Thinking Wave */
+        faceView = new QaiFaceView(this);
+        faceView.setOnClickListener(v -> toggleListen());
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(104));
+        fLp.topMargin = dp(2);
+        root.addView(faceView, fLp);
 
         replyText = new TextView(this);
-        replyText.setText("Ask QAI on your phone or say a device command.");
+        replyText.setText("Tap eyes to speak");
         replyText.setTextColor(COL_TEXT);
-        replyText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        replyText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         replyText.setGravity(Gravity.CENTER);
-        replyText.setPadding(dp(6), dp(2), dp(6), dp(12));
+        replyText.setLineSpacing(dp(2), 1f);
+        replyText.setPadding(dp(4), 0, dp(4), dp(10));
         root.addView(replyText);
 
-        Button cfgBtn = new Button(this);
-        cfgBtn.setText("Phone Setup");
-        cfgBtn.setAllCaps(false);
-        cfgBtn.setTextColor(COL_CYAN);
-        cfgBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        cfgBtn.setBackground(roundSolid(0xFF141B29, dp(16)));
-        cfgBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-        cfgBtn.setOnClickListener(v -> showSettingsDialog());
-        root.addView(cfgBtn);
+        /* Minimalist vector icon action row */
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER);
 
+        FrameLayout cfgWrap = makeIconCircle(QaiIconView.Icon.SETTINGS, COL_MUTED, COL_SURFACE, 36);
+        cfgWrap.setOnClickListener(v -> showSettingsDialog());
+        actions.addView(cfgWrap);
+
+        View gap1 = new View(this);
+        actions.addView(gap1, new LinearLayout.LayoutParams(dp(10), 1));
+
+        micBtnWrap = new FrameLayout(this);
+        micBtnWrap.setBackground(circleBg(0xFF1D4ED8));
+        micIcon = new QaiIconView(this, QaiIconView.Icon.MIC, Color.WHITE);
+        micBtnWrap.addView(micIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        micBtnWrap.setOnClickListener(v -> toggleListen());
+        actions.addView(micBtnWrap, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        View gap2 = new View(this);
+        actions.addView(gap2, new LinearLayout.LayoutParams(dp(10), 1));
+
+        FrameLayout spkWrap = new FrameLayout(this);
+        spkWrap.setBackground(circleBg(COL_SURFACE));
+        spkIcon = new QaiIconView(this,
+                speakReplies ? QaiIconView.Icon.SPEAKER_ON : QaiIconView.Icon.SPEAKER_OFF,
+                speakReplies ? COL_CYAN : COL_MUTED);
+        spkWrap.addView(spkIcon, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        spkWrap.setOnClickListener(v -> {
+            speakReplies = !speakReplies;
+            getSharedPreferences("qai_wear", MODE_PRIVATE).edit().putBoolean("tts", speakReplies).apply();
+            if (!speakReplies && tts != null && ttsReady) tts.stop();
+            spkIcon.setIcon(speakReplies ? QaiIconView.Icon.SPEAKER_ON : QaiIconView.Icon.SPEAKER_OFF);
+            spkIcon.setTint(speakReplies ? COL_CYAN : COL_MUTED);
+        });
+        actions.addView(spkWrap, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        root.addView(actions);
         sv.addView(root);
         setContentView(sv);
+    }
+
+    private void refreshStatus() {
+        boolean connected = !phoneHost.isEmpty();
+        statusDot.setBackground(circleBg(connected ? COL_GREEN : COL_MUTED));
+        statusText.setText(connected ? (phoneHost + ":" + phonePort) : "Searching phone...");
+        statusText.setTextColor(connected ? COL_GREEN : COL_MUTED);
     }
 
     private void initTts() {
@@ -146,6 +196,29 @@ public class WearMainActivity extends Activity {
             if (st == TextToSpeech.SUCCESS) {
                 tts.setLanguage(Locale.US);
                 tts.setSpeechRate(1.08f);
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) {
+                        runOnUiThread(() -> {
+                            if (faceView != null && !listening && !querying) {
+                                faceView.setState(QaiFaceView.STATE_SPEAKING);
+                            }
+                        });
+                    }
+                    @Override public void onDone(String id) {
+                        runOnUiThread(() -> {
+                            if (faceView != null && !listening && !querying) {
+                                faceView.setState(QaiFaceView.STATE_IDLE);
+                            }
+                        });
+                    }
+                    @Override public void onError(String id) {
+                        runOnUiThread(() -> {
+                            if (faceView != null && !listening && !querying) {
+                                faceView.setState(QaiFaceView.STATE_IDLE);
+                            }
+                        });
+                    }
+                });
                 ttsReady = true;
             }
         });
@@ -171,10 +244,7 @@ public class WearMainActivity extends Activity {
                                     phonePort = s.getPort();
                                     getSharedPreferences("qai_wear", MODE_PRIVATE).edit()
                                             .putString("host", phoneHost).putInt("port", phonePort).apply();
-                                    runOnUiThread(() -> {
-                                        statusText.setText("● " + phoneHost + ":" + phonePort);
-                                        statusText.setTextColor(COL_GREEN);
-                                    });
+                                    runOnUiThread(WearMainActivity.this::refreshStatus);
                                 }
                             }
                         });
@@ -206,7 +276,7 @@ public class WearMainActivity extends Activity {
             sr.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle b) { setListening(true); }
                 @Override public void onBeginningOfSpeech() {}
-                @Override public void onRmsChanged(float r) {}
+                @Override public void onRmsChanged(float r) { if (faceView != null) faceView.setRmsLevel(r); }
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() { setListening(false); }
                 @Override public void onEvent(int t, Bundle b) {}
@@ -232,17 +302,26 @@ public class WearMainActivity extends Activity {
     private void setListening(boolean on) {
         listening = on;
         runOnUiThread(() -> {
-            orbBtn.setText(on ? "■\nStop" : "Q\nTap");
-            orbBtn.setBackground(roundGrad(on ? 0xFFEF4444 : COL_BLUE, on ? 0xFFF97316 : COL_CYAN, dp(48)));
+            micIcon.setIcon(on ? QaiIconView.Icon.STOP : QaiIconView.Icon.MIC);
+            micBtnWrap.setBackground(circleBg(on ? COL_RED : 0xFF1D4ED8));
+            if (on) {
+                faceView.setState(QaiFaceView.STATE_LISTENING);
+                replyText.setText("Listening...");
+            } else if (!querying) {
+                faceView.setState(QaiFaceView.STATE_IDLE);
+            }
         });
     }
 
     private void sendQueryToPhone(String prompt) {
         if (phoneHost.isEmpty()) {
-            replyText.setText("Phone not found. Enable Bridge in Studio tab or tap Phone Setup.");
+            replyText.setText("Phone not found. Start Bridge on phone or tap settings.");
+            faceView.setState(QaiFaceView.STATE_IDLE);
             return;
         }
-        replyText.setText("Asking phone: \"" + prompt + "\"...");
+        querying = true;
+        faceView.setState(QaiFaceView.STATE_THINKING);
+        replyText.setText("Thinking...");
         executor.execute(() -> {
             try {
                 URL url = new URL("http://" + phoneHost + ":" + phonePort + "/v1/wear/query");
@@ -272,16 +351,22 @@ public class WearMainActivity extends Activity {
                 JSONObject resp = new JSONObject(respStr);
                 String reply = resp.optString("reply", respStr);
                 String tool = resp.optString("tool_executed", "");
-                String prefix = tool.isEmpty() ? "" : ("⚡ " + tool + "\n");
+                String prefix = tool.isEmpty() ? "" : (tool + ": ");
 
                 runOnUiThread(() -> {
+                    querying = false;
+                    faceView.setState(QaiFaceView.STATE_IDLE);
                     replyText.setText(prefix + reply);
                     if (speakReplies && ttsReady && tts != null) {
                         tts.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "wear_reply");
                     }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> replyText.setText("Error: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    querying = false;
+                    faceView.setState(QaiFaceView.STATE_IDLE);
+                    replyText.setText("Error: " + e.getMessage());
+                });
             }
         });
     }
@@ -293,7 +378,7 @@ public class WearMainActivity extends Activity {
 
         EditText hostIn = new EditText(this);
         hostIn.setText(phoneHost);
-        hostIn.setHint("Phone IP (e.g. 192.168.1.50)");
+        hostIn.setHint("Phone IP");
         hostIn.setTextColor(COL_TEXT);
         box.addView(hostIn);
 
@@ -315,26 +400,29 @@ public class WearMainActivity extends Activity {
                 .setNegativeButton("Close", null)
                 .setPositiveButton("Save", (d, w) -> {
                     phoneHost = hostIn.getText().toString().trim();
-                    try { phonePort = Integer.parseInt(portIn.getText().toString().trim()); } catch (Exception ignored) { phonePort = 8080; }
+                    try { phonePort = Integer.parseInt(portIn.getText().toString().trim()); }
+                    catch (Exception ignored) { phonePort = 8080; }
                     apiKey = keyIn.getText().toString().trim();
                     getSharedPreferences("qai_wear", MODE_PRIVATE).edit()
                             .putString("host", phoneHost).putInt("port", phonePort).putString("api_key", apiKey).apply();
-                    statusText.setText(phoneHost.isEmpty() ? "Searching..." : ("● " + phoneHost + ":" + phonePort));
-                    statusText.setTextColor(phoneHost.isEmpty() ? COL_MUTED : COL_GREEN);
+                    refreshStatus();
                 })
                 .show();
     }
 
-    private GradientDrawable roundGrad(int c1, int c2, int r) {
-        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] { c1, c2 });
-        d.setCornerRadius(r);
-        return d;
+    private FrameLayout makeIconCircle(QaiIconView.Icon icon, int tint, int fill, int sizeDp) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(circleBg(fill));
+        QaiIconView iv = new QaiIconView(this, icon, tint);
+        f.addView(iv, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        f.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        return f;
     }
 
-    private GradientDrawable roundSolid(int c, int r) {
+    private GradientDrawable circleBg(int fill) {
         GradientDrawable d = new GradientDrawable();
-        d.setColor(c);
-        d.setCornerRadius(r);
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(fill);
         return d;
     }
 
