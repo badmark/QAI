@@ -2,6 +2,7 @@ package com.qpixelai.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -13,6 +14,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -30,6 +32,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -37,6 +40,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -51,10 +55,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * QAI — Studio-grade On-Device AI Assistant (Chat · Voice · Tools · Studio).
- * Runs Qwen4-35B-A3B locally, executes Android device actions via tool calling,
- * generates offline images via stable-diffusion.cpp, serves OpenAI-compatible HTTP APIs,
- * and bridges live voice queries from Wear OS smartwatches.
+ * QAI — Minimalist OLED AI Companion Interface.
+ * Displays expressive animated eyes that smoothly morph into a flowing thinking wave
+ * when processing a model call, with zero emojis and custom vector icons throughout.
+ * All settings, model controls, tools, image generation, API bridge, exports, and
+ * Wear OS installer live inside a clean slide-out side menu drawer.
  */
 public class MainActivity extends Activity {
     public static final String EXTRA_LAUNCH_VOICE_ASSIST = "com.qpixelai.app.VOICE_ASSIST";
@@ -65,11 +70,6 @@ public class MainActivity extends Activity {
     private static final String APP_BRAND    = "QAI-P11";
     private static final String DEVICE_SHORT = "Pixel 11 Pro · Tensor G6";
     private static final String DEVICE_FULL  = "Pixel 11 Pro (Tensor G6)";
-
-    private static final int TAB_CHAT   = 0;
-    private static final int TAB_VOICE  = 1;
-    private static final int TAB_TOOLS  = 2;
-    private static final int TAB_STUDIO = 3;
 
     private final Qwen4Runtime runtime = new Qwen4Runtime();
     private final ImageGenRuntime imageRuntime = new ImageGenRuntime();
@@ -85,6 +85,9 @@ public class MainActivity extends Activity {
     private volatile boolean downloadingModel = false;
     private final AtomicBoolean downloadCancelFlag = new AtomicBoolean(false);
 
+    /* Preferences */
+    private boolean autoLoadModel = true;      /* Default ON per user request */
+    private boolean launchAtStartup = false;
     private String selectedImageModelKey = ImageGenRuntime.MODEL_KEY_SDXS;
     private String imageSaveDir = ImageGenRuntime.OUTPUT_GALLERY_DIR;
     private String exportSaveDir = ChatExporter.DEFAULT_EXPORT_DIR;
@@ -99,64 +102,58 @@ public class MainActivity extends Activity {
     private boolean listening = false;
     private boolean pendingVoiceAssist = false;
 
-    /* Navigation & shared views */
-    private int activeTab = TAB_CHAT;
-    private View[] tabPages = new View[4];
-    private TextView[] navIcons = new TextView[4];
-    private TextView[] navLabels = new TextView[4];
-    private LinearLayout[] navItems = new LinearLayout[4];
-    private TextView headerStatusBadge;
-    private Button btnTtsToggle;
-
-    /* Chat Tab views */
+    /* Main Screen Views */
+    private View statusDot;
+    private TextView headerStatusText;
+    private QaiIconView speakerIcon;
+    private QaiFaceView faceView;
+    private TextView faceCaption;
+    private TextView faceMeta;
     private ScrollView chatScroll;
     private LinearLayout chatContainer;
-    private LinearLayout emptyHero;
-    private TextView heroStatus;
-    private ProgressBar heroProgress;
-    private Button btnHeroAction;
-    private EditText promptInput;
-    private Button btnAttach;
-    private Button btnMic;
-    private Button btnSend;
+    private boolean chatLogVisible = false;
     private LinearLayout attachPreviewBar;
     private ImageView attachThumb;
     private TextView attachLabel;
     private File pendingImageFile = null;
+    private FrameLayout btnMicWrap;
+    private QaiIconView micIcon;
+    private EditText promptInput;
+    private FrameLayout btnSendWrap;
+    private QaiIconView sendIcon;
 
-    /* Voice Tab views */
-    private QaiOrbView voiceOrb;
-    private TextView voiceStateLabel;
-    private TextView voiceTranscript;
-    private Button btnVoiceOrbAction;
-    private TextView voiceWearBadge;
+    /* Side Drawer Views */
+    private FrameLayout drawerOverlay;
+    private View drawerScrim;
+    private LinearLayout drawerPanel;
+    private boolean drawerOpen = false;
+    private int drawerWidthPx = 0;
 
-    /* Tools Tab views */
-    private TextView toolsVitalsText;
-    private LinearLayout toolsLogContainer;
+    private TextView drawerModelStatus;
+    private ProgressBar drawerRamBar;
+    private TextView drawerModelActionLabel;
+    private TextView drawerChatToggleLabel;
+    private TextView drawerApiSubtitle;
+    private TextView drawerImgSubtitle;
+    private Switch swAutoLoad;
+    private Switch swBootLaunch;
+    private Switch swTts;
 
-    /* Studio Tab views */
-    private TextView studioModelStatus;
-    private ProgressBar studioRamBar;
-    private Button studioModelBtn;
-    private TextView studioImgStatus;
-    private Button btnSelSdxs;
-    private Button btnSelTurbo;
-    private ProgressBar studioDlBar;
-    private Button studioDlBtn;
-    private TextView studioApiStatus;
-    private EditText studioPortInput;
-    private EditText studioKeyInput;
-    private Button studioApiBtn;
-    private TextView studioPathsText;
-    private EditText studioImgDirIn;
-    private EditText studioExpDirIn;
+    /* Live references inside Image Generation dialog (if open) */
+    private TextView dlgImgStatus;
+    private ProgressBar dlgDlBar;
+    private Button dlgDlBtn;
+    private Button dlgSelSdxs;
+    private Button dlgSelTurbo;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         SharedPreferences prefs = getSharedPreferences("qai_prefs", MODE_PRIVATE);
+        autoLoadModel = prefs.getBoolean("auto_load_model", true);
+        launchAtStartup = prefs.getBoolean("launch_at_startup", false);
+        ttsAutoSpeak = prefs.getBoolean("tts_auto_speak", true);
         selectedImageModelKey = prefs.getString("selected_image_model", ImageGenRuntime.MODEL_KEY_SDXS);
         imageSaveDir = prefs.getString("image_save_dir", ImageGenRuntime.OUTPUT_GALLERY_DIR);
         exportSaveDir = prefs.getString("export_save_dir", ChatExporter.DEFAULT_EXPORT_DIR);
@@ -169,12 +166,19 @@ public class MainActivity extends Activity {
 
         Window w = getWindow();
         w.setStatusBarColor(QaiTheme.BG_ABYSS);
-        w.setNavigationBarColor(QaiTheme.BG_SURFACE);
+        w.setNavigationBarColor(QaiTheme.BG_ABYSS);
 
         initTts();
         buildRootUi();
         refreshAllState();
         handleAssistIntent(getIntent());
+
+        /* Auto-load Qwen4-35B-A3B on app startup when enabled (default ON) */
+        if (autoLoadModel && !runtime.isReady() && !loadingModel
+                && hasAllFilesAccess()
+                && Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR).ready) {
+            faceView.postDelayed(this::startQwen4Engine, 250);
+        }
     }
 
     @Override
@@ -190,6 +194,15 @@ public class MainActivity extends Activity {
         refreshAllState();
     }
 
+    @Override
+    public void onBackPressed() {
+        if (drawerOpen) {
+            closeDrawer();
+            return;
+        }
+        super.onBackPressed();
+    }
+
     private void handleAssistIntent(Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
@@ -199,13 +212,12 @@ public class MainActivity extends Activity {
         if (isAssist) {
             intent.removeExtra(EXTRA_LAUNCH_VOICE_ASSIST);
             ttsAutoSpeak = true;
-            updateTtsButton();
-            switchTab(TAB_VOICE);
+            updateSpeakerUi();
             if (!runtime.isReady() && !loadingModel && hasAllFilesAccess()
                     && Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR).ready) {
                 startQwen4Engine();
             }
-            voiceOrb.postDelayed(this::startListening, 300);
+            faceView.postDelayed(this::startListening, 300);
         }
     }
 
@@ -219,19 +231,23 @@ public class MainActivity extends Activity {
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) {
                         runOnUiThread(() -> {
-                            if (voiceOrb != null) voiceOrb.setState(QaiOrbView.STATE_SPEAKING);
-                            if (voiceStateLabel != null) voiceStateLabel.setText("Speaking...");
+                            if (faceView != null && !generating && !listening) {
+                                faceView.setState(QaiFaceView.STATE_SPEAKING);
+                            }
                         });
                     }
                     @Override public void onDone(String id) {
                         runOnUiThread(() -> {
-                            if (voiceOrb != null) voiceOrb.setState(QaiOrbView.STATE_IDLE);
-                            if (voiceStateLabel != null) voiceStateLabel.setText("Tap orb to speak");
+                            if (faceView != null && !generating && !listening && !loadingModel) {
+                                faceView.setState(QaiFaceView.STATE_IDLE);
+                            }
                         });
                     }
                     @Override public void onError(String id) {
                         runOnUiThread(() -> {
-                            if (voiceOrb != null) voiceOrb.setState(QaiOrbView.STATE_IDLE);
+                            if (faceView != null && !generating && !listening && !loadingModel) {
+                                faceView.setState(QaiFaceView.STATE_IDLE);
+                            }
                         });
                     }
                 });
@@ -251,17 +267,18 @@ public class MainActivity extends Activity {
 
     private void stopSpeaking() {
         if (tts != null && ttsReady) tts.stop();
-        if (voiceOrb != null && !listening && !generating) voiceOrb.setState(QaiOrbView.STATE_IDLE);
+        if (faceView != null && !listening && !generating && !loadingModel) {
+            faceView.setState(QaiFaceView.STATE_IDLE);
+        }
     }
 
-    /* ==================== ROOT LAYOUT & NAVIGATION ==================== */
+    /* ==================== ROOT UI: SIMPLIFIED EYES + SIDE DRAWER ==================== */
 
     private void buildRootUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(QaiTheme.BG_ABYSS);
+        FrameLayout outerRoot = new FrameLayout(this);
+        outerRoot.setBackgroundColor(QaiTheme.BG_ABYSS);
 
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
+        outerRoot.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets sys = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
@@ -270,266 +287,169 @@ public class MainActivity extends Activity {
             return insets;
         });
 
-        /* Sleek Top App Bar */
+        /* Main simplified column */
+        LinearLayout main = new LinearLayout(this);
+        main.setOrientation(LinearLayout.VERTICAL);
+        main.setBackgroundColor(QaiTheme.BG_ABYSS);
+
+        /* Minimal Top Bar */
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(QaiTheme.BG_ABYSS);
-        topBar.setPadding(dp(16), dp(12), dp(16), dp(10));
+        topBar.setPadding(dp(12), dp(10), dp(12), dp(8));
 
-        int logoId = getResources().getIdentifier("qai_logo", "drawable", getPackageName());
-        if (logoId != 0) {
-            ImageView topLogo = new ImageView(this);
-            topLogo.setImageResource(logoId);
-            topLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-            lLp.rightMargin = dp(10);
-            topBar.addView(topLogo, lLp);
-        }
+        FrameLayout menuBtn = makeIconButton(QaiIconView.Icon.MENU, QaiTheme.TEXT_PRIMARY, 42, 0);
+        menuBtn.setOnClickListener(v -> toggleDrawer());
+        topBar.addView(menuBtn);
 
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.VERTICAL);
+        titleWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+
         TextView brand = new TextView(this);
         brand.setText(APP_BRAND);
         brand.setTextColor(QaiTheme.TEXT_PRIMARY);
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         brand.setTypeface(Typeface.DEFAULT_BOLD);
-        brand.setLetterSpacing(0.02f);
-        titleCol.addView(brand);
+        brand.setLetterSpacing(0.08f);
+        titleWrap.addView(brand);
 
-        TextView sub = new TextView(this);
-        sub.setText(DEVICE_SHORT);
-        sub.setTextColor(QaiTheme.TEXT_DIM);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        titleCol.addView(sub);
-        topBar.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setPadding(0, dp(2), 0, 0);
 
-        headerStatusBadge = QaiTheme.badge(this, "● Offline", QaiTheme.AMBER, QaiTheme.AMBER_BG, QaiTheme.AMBER);
-        headerStatusBadge.setOnClickListener(v -> switchTab(TAB_STUDIO));
-        topBar.addView(headerStatusBadge);
+        statusDot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        dotLp.rightMargin = dp(5);
+        statusRow.addView(statusDot, dotLp);
 
-        btnTtsToggle = QaiTheme.secondaryButton(this, "🔊", QaiTheme.BORDER, QaiTheme.CYAN);
-        btnTtsToggle.setPadding(dp(10), dp(6), dp(10), dp(6));
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(38), dp(34));
-        tLp.leftMargin = dp(8);
-        btnTtsToggle.setOnClickListener(v -> {
+        headerStatusText = new TextView(this);
+        headerStatusText.setText("Offline");
+        headerStatusText.setTextColor(QaiTheme.TEXT_DIM);
+        headerStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        statusRow.addView(headerStatusText);
+        titleWrap.addView(statusRow);
+
+        topBar.addView(titleWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout spkBtn = new FrameLayout(this);
+        speakerIcon = new QaiIconView(this, ttsAutoSpeak ? QaiIconView.Icon.SPEAKER_ON : QaiIconView.Icon.SPEAKER_OFF,
+                ttsAutoSpeak ? QaiTheme.CYAN : QaiTheme.TEXT_DIM);
+        FrameLayout.LayoutParams spkLp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER);
+        spkBtn.addView(speakerIcon, spkLp);
+        spkBtn.setOnClickListener(v -> {
             ttsAutoSpeak = !ttsAutoSpeak;
+            getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
+                    .putBoolean("tts_auto_speak", ttsAutoSpeak).apply();
             if (!ttsAutoSpeak) stopSpeaking();
-            updateTtsButton();
-            Toast.makeText(this, ttsAutoSpeak ? "Voice replies ON" : "Voice replies muted", Toast.LENGTH_SHORT).show();
+            updateSpeakerUi();
         });
-        topBar.addView(btnTtsToggle, tLp);
+        topBar.addView(spkBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
-        Button btnNew = QaiTheme.secondaryButton(this, "＋", QaiTheme.BORDER, QaiTheme.TEXT_PRIMARY);
-        btnNew.setPadding(dp(10), dp(6), dp(10), dp(6));
-        LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(dp(38), dp(34));
-        nLp.leftMargin = dp(6);
-        btnNew.setOnClickListener(v -> resetConversation());
-        topBar.addView(btnNew, nLp);
+        FrameLayout newBtn = makeIconButton(QaiIconView.Icon.PLUS, QaiTheme.TEXT_SECOND, 40, 0);
+        newBtn.setOnClickListener(v -> resetConversation());
+        topBar.addView(newBtn);
 
-        root.addView(topBar);
+        main.addView(topBar);
 
-        View topDiv = new View(this);
-        topDiv.setBackgroundColor(QaiTheme.DIVIDER);
-        root.addView(topDiv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1));
+        /* Center Stage: Cute Eyes / Thinking Wave + minimal caption + optional chat log */
+        LinearLayout stage = new LinearLayout(this);
+        stage.setOrientation(LinearLayout.VERTICAL);
+        stage.setGravity(Gravity.CENTER_HORIZONTAL);
+        stage.setPadding(dp(20), dp(4), dp(20), dp(4));
 
-        /* Page Container */
-        FrameLayout pageHost = new FrameLayout(this);
-        tabPages[TAB_CHAT]   = buildChatPage();
-        tabPages[TAB_VOICE]  = buildVoicePage();
-        tabPages[TAB_TOOLS]  = buildToolsPage();
-        tabPages[TAB_STUDIO] = buildStudioPage();
+        faceView = new QaiFaceView(this);
+        faceView.setOnClickListener(v -> toggleVoiceInput());
+        LinearLayout.LayoutParams faceLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        stage.addView(faceView, faceLp);
 
-        for (View p : tabPages) {
-            pageHost.addView(p, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        }
-        root.addView(pageHost, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        faceCaption = new TextView(this);
+        faceCaption.setText("Tap eyes to speak");
+        faceCaption.setTextColor(QaiTheme.TEXT_SECOND);
+        faceCaption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        faceCaption.setGravity(Gravity.CENTER);
+        faceCaption.setLineSpacing(dp(4), 1f);
+        faceCaption.setMaxLines(8);
+        faceCaption.setPadding(dp(10), dp(6), dp(10), dp(4));
+        faceCaption.setOnClickListener(v -> {
+            if (!chatHistory.isEmpty()) setChatLogVisible(!chatLogVisible);
+        });
+        stage.addView(faceCaption, matchWrap());
 
-        /* Sleek Bottom Navigation Bar */
-        View navDiv = new View(this);
-        navDiv.setBackgroundColor(QaiTheme.DIVIDER);
-        root.addView(navDiv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1));
-
-        LinearLayout bottomNav = new LinearLayout(this);
-        bottomNav.setOrientation(LinearLayout.HORIZONTAL);
-        bottomNav.setBackgroundColor(QaiTheme.BG_SURFACE);
-        bottomNav.setPadding(dp(6), dp(6), dp(6), dp(8));
-
-        String[] icons = new String[] { "💬", "🎙", "⚡", "🎛" };
-        String[] labels = new String[] { "Chat", "Voice", "Tools", "Studio" };
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
-            LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER);
-            item.setPadding(dp(8), dp(6), dp(8), dp(6));
-            item.setOnClickListener(v -> switchTab(idx));
-
-            TextView ic = new TextView(this);
-            ic.setText(icons[i]);
-            ic.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
-            ic.setGravity(Gravity.CENTER);
-            item.addView(ic);
-
-            TextView lb = new TextView(this);
-            lb.setText(labels[i]);
-            lb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            lb.setTypeface(Typeface.DEFAULT_BOLD);
-            lb.setGravity(Gravity.CENTER);
-            item.addView(lb);
-
-            navItems[i] = item;
-            navIcons[i] = ic;
-            navLabels[i] = lb;
-            bottomNav.addView(item, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        }
-        root.addView(bottomNav);
-
-        setContentView(root);
-        switchTab(TAB_CHAT);
-        updateTtsButton();
-    }
-
-    private void switchTab(int idx) {
-        activeTab = idx;
-        for (int i = 0; i < 4; i++) {
-            tabPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
-            boolean sel = (i == idx);
-            navLabels[i].setTextColor(sel ? QaiTheme.CYAN : QaiTheme.TEXT_DIM);
-            navItems[i].setBackground(sel
-                    ? QaiTheme.card(this, 0xFF132238, QaiTheme.BORDER_STRONG, 14)
-                    : null);
-        }
-        if (idx == TAB_TOOLS) refreshToolsTab();
-        if (idx == TAB_STUDIO) refreshStudioTab();
-        if (idx == TAB_VOICE) refreshVoiceTab();
-    }
-
-    /* ==================== TAB 1: CHAT ==================== */
-
-    private View buildChatPage() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
+        faceMeta = new TextView(this);
+        faceMeta.setText("");
+        faceMeta.setTextColor(QaiTheme.TEXT_DIM);
+        faceMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        faceMeta.setGravity(Gravity.CENTER);
+        faceMeta.setPadding(0, 0, 0, dp(10));
+        stage.addView(faceMeta, matchWrap());
 
         chatScroll = new ScrollView(this);
-        chatScroll.setFillViewport(true);
+        chatScroll.setVisibility(View.GONE);
         chatContainer = new LinearLayout(this);
         chatContainer.setOrientation(LinearLayout.VERTICAL);
-        chatContainer.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        emptyHero = new LinearLayout(this);
-        emptyHero.setOrientation(LinearLayout.VERTICAL);
-        emptyHero.setGravity(Gravity.CENTER_HORIZONTAL);
-        emptyHero.setPadding(dp(8), dp(22), dp(8), dp(16));
-
-        QaiOrbView heroOrb = new QaiOrbView(this);
-        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(120), dp(120));
-        orbLp.bottomMargin = dp(8);
-        emptyHero.addView(heroOrb, orbLp);
-
-        TextView heroTitle = new TextView(this);
-        heroTitle.setText("What can I help with?");
-        heroTitle.setTextColor(QaiTheme.TEXT_PRIMARY);
-        heroTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f);
-        heroTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        heroTitle.setGravity(Gravity.CENTER);
-        emptyHero.addView(heroTitle);
-
-        TextView heroSub = new TextView(this);
-        heroSub.setText("Private Qwen4-35B-A3B · Tool Calling · Wear OS Ready");
-        heroSub.setTextColor(QaiTheme.TEXT_MUTED);
-        heroSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        heroSub.setGravity(Gravity.CENTER);
-        heroSub.setPadding(0, dp(4), 0, dp(14));
-        emptyHero.addView(heroSub);
-
-        heroStatus = new TextView(this);
-        heroStatus.setTextColor(QaiTheme.TEXT_MUTED);
-        heroStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        heroStatus.setGravity(Gravity.CENTER);
-        heroStatus.setPadding(0, 0, 0, dp(10));
-        emptyHero.addView(heroStatus);
-
-        heroProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        heroProgress.setIndeterminate(true);
-        heroProgress.setVisibility(View.GONE);
-        LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(dp(220), dp(5));
-        hpLp.bottomMargin = dp(10);
-        emptyHero.addView(heroProgress, hpLp);
-
-        btnHeroAction = QaiTheme.primaryButton(this, "Load Qwen4-35B-A3B");
-        btnHeroAction.setOnClickListener(v -> onLoadOrGrantClick());
-        LinearLayout.LayoutParams haLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        haLp.bottomMargin = dp(22);
-        emptyHero.addView(btnHeroAction, haLp);
-
-        addPromptChip(emptyHero, "⚡  Turn on flashlight", "Turn on flashlight");
-        addPromptChip(emptyHero, "🔋  Check battery and RAM status", "Battery and RAM status");
-        addPromptChip(emptyHero, "🎨  /imagine futuristic city at dawn", "/imagine futuristic city at dawn");
-        addPromptChip(emptyHero, "🧠  Explain Gated DeltaNet briefly", "Explain Gated DeltaNet linear attention in 3 sentences.");
-
-        chatContainer.addView(emptyHero);
+        chatContainer.setPadding(0, dp(4), 0, dp(8));
         chatScroll.addView(chatContainer);
-        page.addView(chatScroll, new LinearLayout.LayoutParams(
+        stage.addView(chatScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.35f));
+
+        main.addView(stage, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        /* Floating Glass Pill Composer with Photo Preview Chip */
+        /* Minimal Floating Pill Composer */
         LinearLayout composerWrap = new LinearLayout(this);
         composerWrap.setOrientation(LinearLayout.VERTICAL);
-        composerWrap.setPadding(dp(12), dp(6), dp(12), dp(10));
+        composerWrap.setPadding(dp(14), dp(6), dp(14), dp(14));
 
         attachPreviewBar = new LinearLayout(this);
         attachPreviewBar.setOrientation(LinearLayout.HORIZONTAL);
         attachPreviewBar.setGravity(Gravity.CENTER_VERTICAL);
         attachPreviewBar.setBackground(QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.CYAN, 14));
-        attachPreviewBar.setPadding(dp(8), dp(6), dp(10), dp(6));
+        attachPreviewBar.setPadding(dp(8), dp(6), dp(8), dp(6));
         attachPreviewBar.setVisibility(View.GONE);
         LinearLayout.LayoutParams apLp = matchWrap();
-        apLp.bottomMargin = dp(6);
+        apLp.bottomMargin = dp(8);
 
         attachThumb = new ImageView(this);
         attachThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(dp(40), dp(40));
         thLp.rightMargin = dp(10);
         attachPreviewBar.addView(attachThumb, thLp);
 
         attachLabel = new TextView(this);
-        attachLabel.setText("Image attached for Qwen4 Vision");
+        attachLabel.setText("Photo attached");
         attachLabel.setTextColor(QaiTheme.TEXT_SECOND);
         attachLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         attachPreviewBar.addView(attachLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnClearImg = QaiTheme.secondaryButton(this, "×", QaiTheme.BORDER, QaiTheme.TEXT_PRIMARY);
-        btnClearImg.setPadding(dp(10), dp(4), dp(10), dp(4));
-        btnClearImg.setOnClickListener(v -> clearAttachedImage());
-        attachPreviewBar.addView(btnClearImg);
+        FrameLayout clearImgBtn = makeIconButton(QaiIconView.Icon.CLOSE, QaiTheme.TEXT_MUTED, 32, 0);
+        clearImgBtn.setOnClickListener(v -> clearAttachedImage());
+        attachPreviewBar.addView(clearImgBtn);
         composerWrap.addView(attachPreviewBar, apLp);
 
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setBackground(QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.BORDER_STRONG, 28));
+        pill.setBackground(QaiTheme.card(this, 0xFF0B1220, QaiTheme.BORDER_STRONG, 28));
         pill.setPadding(dp(6), dp(5), dp(6), dp(5));
 
-        btnAttach = QaiTheme.secondaryButton(this, "📷", QaiTheme.BORDER, QaiTheme.TEXT_PRIMARY);
-        btnAttach.setBackground(QaiTheme.rippleCard(this, QaiTheme.BG_CARD_ALT, QaiTheme.BORDER, 20));
-        btnAttach.setPadding(0, 0, 0, 0);
-        btnAttach.setOnClickListener(v -> openImagePicker());
-        LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        FrameLayout attachBtn = makeIconButton(QaiIconView.Icon.CAMERA, QaiTheme.TEXT_SECOND, 38, 0xFF131D30);
+        attachBtn.setOnClickListener(v -> openImagePicker());
+        LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         attLp.rightMargin = dp(4);
-        pill.addView(btnAttach, attLp);
+        pill.addView(attachBtn, attLp);
 
-        btnMic = QaiTheme.secondaryButton(this, "🎙", QaiTheme.BORDER, QaiTheme.TEXT_PRIMARY);
-        btnMic.setBackground(QaiTheme.rippleCard(this, QaiTheme.BG_CARD_ALT, QaiTheme.BORDER, 20));
-        btnMic.setPadding(0, 0, 0, 0);
-        btnMic.setOnClickListener(v -> toggleVoiceInput());
-        pill.addView(btnMic, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        btnMicWrap = new FrameLayout(this);
+        btnMicWrap.setBackground(circleBg(0xFF131D30, 0));
+        micIcon = new QaiIconView(this, QaiIconView.Icon.MIC, QaiTheme.TEXT_SECOND);
+        btnMicWrap.addView(micIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        btnMicWrap.setOnClickListener(v -> toggleVoiceInput());
+        pill.addView(btnMicWrap, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
         promptInput = new EditText(this);
-        promptInput.setHint("Ask, run a tool, or /imagine...");
+        promptInput.setHint("Message " + APP_BRAND + "...");
         promptInput.setHintTextColor(QaiTheme.TEXT_DIM);
         promptInput.setTextColor(QaiTheme.TEXT_PRIMARY);
         promptInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -538,486 +458,357 @@ public class MainActivity extends Activity {
         promptInput.setMaxLines(4);
         pill.addView(promptInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        btnSend = QaiTheme.primaryButton(this, "↑");
-        btnSend.setBackground(QaiTheme.rippleGradient(this, QaiTheme.BLUE, QaiTheme.CYAN, 20));
-        btnSend.setPadding(0, 0, 0, 0);
-        btnSend.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
-        btnSend.setOnClickListener(v -> onSendClicked());
-        pill.addView(btnSend, new LinearLayout.LayoutParams(dp(42), dp(40)));
+        btnSendWrap = new FrameLayout(this);
+        btnSendWrap.setBackground(QaiTheme.rippleGradient(this, QaiTheme.BLUE, QaiTheme.CYAN, 20));
+        sendIcon = new QaiIconView(this, QaiIconView.Icon.SEND, Color.WHITE);
+        btnSendWrap.addView(sendIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        btnSendWrap.setOnClickListener(v -> onSendClicked());
+        pill.addView(btnSendWrap, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
-        composerWrap.addView(pill, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        page.addView(composerWrap);
-        return page;
+        composerWrap.addView(pill, matchWrap());
+        main.addView(composerWrap);
+
+        outerRoot.addView(main, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        /* Slide-Out Side Menu Overlay */
+        buildSideDrawer(outerRoot);
+
+        setContentView(outerRoot);
     }
 
-    private void addPromptChip(LinearLayout parent, String display, String prompt) {
-        TextView chip = new TextView(this);
-        chip.setText(display);
-        chip.setTextColor(QaiTheme.TEXT_SECOND);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        chip.setBackground(QaiTheme.rippleCard(this, QaiTheme.BG_SURFACE, QaiTheme.BORDER, 14));
-        chip.setPadding(dp(16), dp(12), dp(16), dp(12));
-        chip.setOnClickListener(v -> handleUserInput(prompt));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
-        parent.addView(chip, lp);
-    }
+    private void buildSideDrawer(FrameLayout outerRoot) {
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        drawerWidthPx = Math.min(dp(316), (int) (screenW * 0.82f));
 
-    /* ==================== TAB 2: VOICE ASSISTANT ==================== */
+        drawerOverlay = new FrameLayout(this);
+        drawerOverlay.setVisibility(View.GONE);
 
-    private View buildVoicePage() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setGravity(Gravity.CENTER_HORIZONTAL);
-        page.setPadding(dp(20), dp(24), dp(20), dp(20));
+        drawerScrim = new View(this);
+        drawerScrim.setBackgroundColor(0xAA000000);
+        drawerScrim.setAlpha(0f);
+        drawerScrim.setOnClickListener(v -> closeDrawer());
+        drawerOverlay.addView(drawerScrim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        voiceWearBadge = QaiTheme.badge(this, "⌚ Wear OS Bridge: Off", QaiTheme.TEXT_MUTED, QaiTheme.BG_CARD, QaiTheme.BORDER);
-        voiceWearBadge.setOnClickListener(v -> switchTab(TAB_STUDIO));
-        page.addView(voiceWearBadge);
+        drawerPanel = new LinearLayout(this);
+        drawerPanel.setOrientation(LinearLayout.VERTICAL);
+        drawerPanel.setBackgroundColor(0xFF070D19);
+        drawerPanel.setTranslationX(-drawerWidthPx);
+        drawerPanel.setClickable(true);
 
-        voiceOrb = new QaiOrbView(this);
-        LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(dp(240), dp(240));
-        oLp.topMargin = dp(18);
-        oLp.bottomMargin = dp(8);
-        voiceOrb.setOnClickListener(v -> toggleVoiceInput());
-        page.addView(voiceOrb, oLp);
+        /* Drawer Header */
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(dp(18), dp(16), dp(12), dp(14));
 
-        voiceStateLabel = new TextView(this);
-        voiceStateLabel.setText("Tap orb to speak");
-        voiceStateLabel.setTextColor(QaiTheme.TEXT_PRIMARY);
-        voiceStateLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
-        voiceStateLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        voiceStateLabel.setGravity(Gravity.CENTER);
-        page.addView(voiceStateLabel);
+        int logoId = getResources().getIdentifier("qai_logo", "drawable", getPackageName());
+        if (logoId != 0) {
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(logoId);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+            lLp.rightMargin = dp(10);
+            hdr.addView(logo, lLp);
+        }
 
-        voiceTranscript = new TextView(this);
-        voiceTranscript.setText("Try \"Turn on flashlight\", \"Set a 5 minute timer\", or ask Qwen4 anything hands-free.");
-        voiceTranscript.setTextColor(QaiTheme.TEXT_MUTED);
-        voiceTranscript.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        voiceTranscript.setGravity(Gravity.CENTER);
-        voiceTranscript.setPadding(dp(12), dp(12), dp(12), dp(20));
-        voiceTranscript.setLineSpacing(dp(3), 1f);
-        page.addView(voiceTranscript, new LinearLayout.LayoutParams(
+        LinearLayout hCol = new LinearLayout(this);
+        hCol.setOrientation(LinearLayout.VERTICAL);
+        TextView hTitle = new TextView(this);
+        hTitle.setText(APP_BRAND);
+        hTitle.setTextColor(QaiTheme.TEXT_PRIMARY);
+        hTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        hTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hCol.addView(hTitle);
+
+        TextView hSub = new TextView(this);
+        hSub.setText(DEVICE_SHORT);
+        hSub.setTextColor(QaiTheme.TEXT_DIM);
+        hSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hCol.addView(hSub);
+        hdr.addView(hCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout closeBtn = makeIconButton(QaiIconView.Icon.CLOSE, QaiTheme.TEXT_MUTED, 36, 0);
+        closeBtn.setOnClickListener(v -> closeDrawer());
+        hdr.addView(closeBtn);
+        drawerPanel.addView(hdr);
+
+        View div = new View(this);
+        div.setBackgroundColor(QaiTheme.DIVIDER);
+        drawerPanel.addView(div, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1));
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(12), dp(12), dp(12), dp(24));
+
+        /* Section: Model & Memory */
+        addDrawerSection(body, "MODEL & MEMORY");
+        LinearLayout statusCard = new LinearLayout(this);
+        statusCard.setOrientation(LinearLayout.VERTICAL);
+        statusCard.setBackground(QaiTheme.card(this, 0xFF0D1526, QaiTheme.BORDER, 14));
+        statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        drawerModelStatus = new TextView(this);
+        drawerModelStatus.setTextColor(QaiTheme.TEXT_SECOND);
+        drawerModelStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        drawerModelStatus.setLineSpacing(dp(2), 1f);
+        statusCard.addView(drawerModelStatus);
+
+        drawerRamBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        drawerRamBar.setMax(100);
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(5));
+        rbLp.topMargin = dp(8);
+        statusCard.addView(drawerRamBar, rbLp);
+        LinearLayout.LayoutParams scLp = matchWrap();
+        scLp.bottomMargin = dp(8);
+        body.addView(statusCard, scLp);
+
+        drawerModelActionLabel = addDrawerRow(body, QaiIconView.Icon.POWER, QaiTheme.CYAN,
+                "Load Qwen4-35B-A3B", "Resident ARM64 engine", () -> {
+                    closeDrawer();
+                    if (runtime.isReady()) {
+                        runtime.stop();
+                        refreshAllState();
+                    } else {
+                        onLoadOrGrantClick();
+                    }
+                });
+
+        /* Section: Startup */
+        addDrawerSection(body, "STARTUP");
+        swAutoLoad = addDrawerSwitch(body, QaiIconView.Icon.DOWNLOAD,
+                "Load model on app startup", autoLoadModel, checked -> {
+                    autoLoadModel = checked;
+                    getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
+                            .putBoolean("auto_load_model", checked).apply();
+                    Toast.makeText(this, checked
+                            ? "Model will auto-load on app startup"
+                            : "Manual model loading enabled", Toast.LENGTH_SHORT).show();
+                });
+
+        swBootLaunch = addDrawerSwitch(body, QaiIconView.Icon.POWER,
+                "Launch at device boot", launchAtStartup, checked -> {
+                    launchAtStartup = checked;
+                    getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
+                            .putBoolean("launch_at_startup", checked).apply();
+                    Toast.makeText(this, checked
+                            ? APP_BRAND + " will launch after reboot"
+                            : "Boot auto-launch disabled", Toast.LENGTH_SHORT).show();
+                });
+
+        /* Section: Conversation */
+        addDrawerSection(body, "CONVERSATION");
+        drawerChatToggleLabel = addDrawerRow(body, QaiIconView.Icon.CHAT, QaiTheme.TEXT_SECOND,
+                "Show Chat Log", "Switch between minimal face and transcript", () -> {
+                    closeDrawer();
+                    setChatLogVisible(!chatLogVisible);
+                });
+        addDrawerRow(body, QaiIconView.Icon.PLUS, QaiTheme.TEXT_SECOND,
+                "New Conversation", "Clear context and start fresh", () -> {
+                    closeDrawer();
+                    resetConversation();
+                });
+        addDrawerRow(body, QaiIconView.Icon.EXPORT, QaiTheme.TEXT_SECOND,
+                "Export Chat", "Save as Markdown (.md) or PDF (.pdf)", () -> {
+                    closeDrawer();
+                    showExportDialog();
+                });
+        addDrawerRow(body, QaiIconView.Icon.FOLDER, QaiTheme.TEXT_SECOND,
+                "Save Locations", "Auto-save folders for images & exports", () -> {
+                    closeDrawer();
+                    showFoldersDialog();
+                });
+
+        /* Section: Voice & Assistant */
+        addDrawerSection(body, "VOICE & ASSISTANT");
+        swTts = addDrawerSwitch(body, QaiIconView.Icon.SPEAKER_ON,
+                "Voice replies (TTS)", ttsAutoSpeak, checked -> {
+                    ttsAutoSpeak = checked;
+                    getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
+                            .putBoolean("tts_auto_speak", checked).apply();
+                    if (!checked) stopSpeaking();
+                    updateSpeakerUi();
+                });
+        addDrawerRow(body, QaiIconView.Icon.MIC, QaiTheme.CYAN,
+                "Default Digital Assistant", "Choose " + APP_BRAND + " over Gemini", () -> {
+                    closeDrawer();
+                    openDefaultAssistantSettings();
+                });
+
+        /* Section: Capabilities */
+        addDrawerSection(body, "CAPABILITIES");
+        addDrawerRow(body, QaiIconView.Icon.TOOLS, QaiTheme.AMBER,
+                "Device Tools", "13 Android actions & vitals", () -> {
+                    closeDrawer();
+                    showToolsDialog();
+                });
+        drawerImgSubtitle = addDrawerRowSubtitle(body, QaiIconView.Icon.IMAGE, QaiTheme.TEXT_SECOND,
+                "Image Generation", "SDXS-512 · SD-Turbo", () -> {
+                    closeDrawer();
+                    showImageGenDialog();
+                });
+        drawerApiSubtitle = addDrawerRowSubtitle(body, QaiIconView.Icon.API, QaiTheme.TEXT_SECOND,
+                "OpenAI API & Wear Bridge", "Local HTTP endpoint & mDNS", () -> {
+                    closeDrawer();
+                    showApiDialog();
+                });
+        addDrawerRow(body, QaiIconView.Icon.WATCH, QaiTheme.GREEN,
+                "Wear OS Watch App", "Install QAI-WearOS.apk on watch", () -> {
+                    closeDrawer();
+                    showWatchInstallGuide();
+                });
+
+        sv.addView(body);
+        drawerPanel.addView(sv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        btnVoiceOrbAction = QaiTheme.primaryButton(this, "Start Listening");
-        btnVoiceOrbAction.setOnClickListener(v -> toggleVoiceInput());
-        LinearLayout.LayoutParams vaLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        vaLp.bottomMargin = dp(10);
-        page.addView(btnVoiceOrbAction, vaLp);
-
-        Button btnSetDefault = QaiTheme.secondaryButton(this, "Set as Default Assistant (Replace Gemini)",
-                QaiTheme.BORDER_STRONG, QaiTheme.CYAN);
-        btnSetDefault.setOnClickListener(v -> openDefaultAssistantSettings());
-        page.addView(btnSetDefault, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        return page;
+        FrameLayout.LayoutParams dpLp = new FrameLayout.LayoutParams(
+                drawerWidthPx, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START);
+        drawerOverlay.addView(drawerPanel, dpLp);
+        outerRoot.addView(drawerOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
-    private void refreshVoiceTab() {
-        if (voiceWearBadge == null) return;
-        if (apiServer.isRunning()) {
-            voiceWearBadge.setText("⌚ Wear OS Bridge: " + OpenAiServer.getLocalIpAddress() + ":" + apiServer.getPort());
-            voiceWearBadge.setTextColor(QaiTheme.GREEN);
-            voiceWearBadge.setBackground(QaiTheme.card(this, QaiTheme.GREEN_BG, QaiTheme.GREEN, 20));
-        } else {
-            voiceWearBadge.setText("⌚ Wear OS Bridge: Tap Studio to enable");
-            voiceWearBadge.setTextColor(QaiTheme.TEXT_MUTED);
-            voiceWearBadge.setBackground(QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.BORDER, 20));
-        }
-    }
-
-    /* ==================== TAB 3: DEVICE TOOLS ==================== */
-
-    private View buildToolsPage() {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(16), dp(14), dp(16), dp(24));
-
-        page.addView(QaiTheme.sectionTitle(this, "Live Device Vitals"));
-        toolsVitalsText = new TextView(this);
-        toolsVitalsText.setTextColor(QaiTheme.TEXT_SECOND);
-        toolsVitalsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        toolsVitalsText.setLineSpacing(dp(4), 1f);
-        toolsVitalsText.setBackground(QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.BORDER, 16));
-        toolsVitalsText.setPadding(dp(16), dp(14), dp(16), dp(14));
-        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        vLp.topMargin = dp(8);
-        vLp.bottomMargin = dp(18);
-        page.addView(toolsVitalsText, vLp);
-
-        page.addView(QaiTheme.sectionTitle(this, "On-Device Tool Calling (Tap to Run)"));
-        LinearLayout spacer1 = new LinearLayout(this);
-        spacer1.setPadding(0, dp(8), 0, 0);
-        page.addView(spacer1);
-
-        for (int i = 0; i < DeviceToolExecutor.CATALOG.length; i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rLp.bottomMargin = dp(8);
-
-            row.addView(makeToolTile(DeviceToolExecutor.CATALOG[i]),
-                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            View gap = new View(this);
-            row.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
-
-            if (i + 1 < DeviceToolExecutor.CATALOG.length) {
-                row.addView(makeToolTile(DeviceToolExecutor.CATALOG[i + 1]),
-                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            } else {
-                row.addView(new View(this),
-                        new LinearLayout.LayoutParams(0, 1, 1f));
-            }
-            page.addView(row, rLp);
-        }
-
-        LinearLayout logHdr = new LinearLayout(this);
-        logHdr.setPadding(0, dp(14), 0, dp(8));
-        logHdr.addView(QaiTheme.sectionTitle(this, "Recent Tool Execution Log"));
-        page.addView(logHdr);
-
-        toolsLogContainer = new LinearLayout(this);
-        toolsLogContainer.setOrientation(LinearLayout.VERTICAL);
-        toolsLogContainer.setBackground(QaiTheme.card(this, QaiTheme.BG_SURFACE, QaiTheme.BORDER, 14));
-        toolsLogContainer.setPadding(dp(14), dp(12), dp(14), dp(12));
-        page.addView(toolsLogContainer);
-
-        sv.addView(page);
-        return sv;
-    }
-
-    private View makeToolTile(DeviceToolExecutor.ToolSpec spec) {
-        LinearLayout tile = new LinearLayout(this);
-        tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setBackground(QaiTheme.rippleCard(this, QaiTheme.BG_CARD, QaiTheme.BORDER, 14));
-        tile.setPadding(dp(14), dp(12), dp(14), dp(12));
-
-        TextView head = new TextView(this);
-        head.setText(spec.icon + "  " + spec.label);
-        head.setTextColor(QaiTheme.TEXT_PRIMARY);
-        head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        head.setTypeface(Typeface.DEFAULT_BOLD);
-        tile.addView(head);
-
-        TextView sample = new TextView(this);
-        sample.setText(spec.sampleCommand);
-        sample.setTextColor(QaiTheme.TEXT_DIM);
-        sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        sample.setPadding(0, dp(3), 0, 0);
-        tile.addView(sample);
-
-        tile.setOnClickListener(v -> {
-            if ("generate_image".equals(spec.name)) {
-                runImageGeneration("neon mountains under starry sky");
-                switchTab(TAB_CHAT);
-            } else {
-                DeviceToolExecutor.ToolResult r = DeviceToolExecutor.tryDirectCommand(this, spec.sampleCommand);
-                Toast.makeText(this, r.matched ? r.summary : "Tool ready: " + spec.sampleCommand, Toast.LENGTH_SHORT).show();
-                refreshToolsTab();
-            }
-        });
-        return tile;
-    }
-
-    private void refreshToolsTab() {
-        if (toolsVitalsText == null) return;
-        Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        int pct = -1;
-        if (bat != null) {
-            int l = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-            int s = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-            if (l >= 0 && s > 0) pct = Math.round(100f * l / s);
-        }
-        double avail = Qwen4Runtime.readAvailableRamGb();
-        double total = Qwen4Runtime.readDeviceRamGb();
-        String ip = OpenAiServer.getLocalIpAddress();
-        toolsVitalsText.setText(String.format(Locale.US,
-                "Device: %s\nBattery: %d%%   ·   RAM: %.1f / %.1f GB free\nLocal IP: %s   ·   Bridge: %s",
-                DEVICE_FULL, pct, avail, total, ip,
-                apiServer.isRunning() ? ("ON (:" + apiServer.getPort() + ")") : "OFF"));
-
-        toolsLogContainer.removeAllViews();
-        List<String> logs = DeviceToolExecutor.getRecentLogs();
-        if (logs.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("No tool calls executed yet. Tap any tool above or say a command.");
-            empty.setTextColor(QaiTheme.TEXT_DIM);
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            toolsLogContainer.addView(empty);
-        } else {
-            for (String line : logs) {
-                TextView row = new TextView(this);
-                row.setText("⚡ " + line);
-                row.setTextColor(QaiTheme.TEXT_SECOND);
-                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-                row.setPadding(0, dp(3), 0, dp(3));
-                toolsLogContainer.addView(row);
-            }
-        }
-    }
-
-    /* ==================== TAB 4: STUDIO (MODEL / IMG / API / WEAR / EXPORT) ==================== */
-
-    private View buildStudioPage() {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(16), dp(14), dp(16), dp(28));
-
-        /* 1. Qwen4-35B-A3B Engine Card */
-        LinearLayout mCard = makeStudioCard(page, "Qwen4-35B-A3B Engine");
-        studioModelStatus = makeCardText(mCard, "Checking model pack...");
-        studioRamBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        studioRamBar.setMax(100);
-        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
-        rbLp.topMargin = dp(8);
-        rbLp.bottomMargin = dp(10);
-        mCard.addView(studioRamBar, rbLp);
-        studioModelBtn = QaiTheme.primaryButton(this, "Load Qwen4-35B-A3B");
-        studioModelBtn.setOnClickListener(v -> {
-            if (runtime.isReady()) {
-                runtime.stop();
-                refreshAllState();
-            } else {
-                onLoadOrGrantClick();
-            }
-        });
-        mCard.addView(studioModelBtn, matchWrap());
-
-        /* 2. Image Generation Card (Explicit Selector + Download/Cancel) */
-        LinearLayout iCard = makeStudioCard(page, "CPU Image Generation (stable-diffusion.cpp)");
-        studioImgStatus = makeCardText(iCard, "Select a diffusion model:");
-        LinearLayout selRow = new LinearLayout(this);
-        selRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams srLp = matchWrap();
-        srLp.topMargin = dp(8);
-        srLp.bottomMargin = dp(8);
-
-        btnSelSdxs = QaiTheme.secondaryButton(this, "SDXS-512 (683MB)", QaiTheme.BORDER, QaiTheme.TEXT_MUTED);
-        btnSelSdxs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnSelSdxs.setOnClickListener(v -> {
-            if (downloadingModel) return;
-            selectImageModel(ImageGenRuntime.MODEL_KEY_SDXS);
-            refreshStudioTab();
-        });
-        LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        s1.rightMargin = dp(6);
-        selRow.addView(btnSelSdxs, s1);
-
-        btnSelTurbo = QaiTheme.secondaryButton(this, "SD-Turbo (1.8GB)", QaiTheme.BORDER, QaiTheme.TEXT_MUTED);
-        btnSelTurbo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnSelTurbo.setOnClickListener(v -> {
-            if (downloadingModel) return;
-            selectImageModel(ImageGenRuntime.MODEL_KEY_SDTURBO);
-            refreshStudioTab();
-        });
-        selRow.addView(btnSelTurbo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        iCard.addView(selRow, srLp);
-
-        studioDlBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        studioDlBar.setMax(100);
-        studioDlBar.setVisibility(View.GONE);
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
-        dLp.bottomMargin = dp(8);
-        iCard.addView(studioDlBar, dLp);
-
-        studioDlBtn = QaiTheme.primaryButton(this, "Download Selected Model");
-        studioDlBtn.setOnClickListener(v -> onDownloadImageModelClick());
-        iCard.addView(studioDlBtn, matchWrap());
-
-        /* 3. OpenAI API + Wear OS Bridge Card */
-        LinearLayout aCard = makeStudioCard(page, "OpenAI API & Wear OS Watch Bridge");
-        studioApiStatus = makeCardText(aCard, "Stopped · Broadcasts _qai._tcp. for Wear OS auto-discovery");
-        LinearLayout aRow = new LinearLayout(this);
-        aRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams arLp = matchWrap();
-        arLp.topMargin = dp(8);
-        arLp.bottomMargin = dp(8);
-
-        studioPortInput = makeDarkInput(String.valueOf(savedApiPort), "Port");
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(84), LinearLayout.LayoutParams.WRAP_CONTENT);
-        pLp.rightMargin = dp(8);
-        aRow.addView(studioPortInput, pLp);
-
-        studioKeyInput = makeDarkInput(savedApiKey, "Optional API key (blank = open)");
-        aRow.addView(studioKeyInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        aCard.addView(aRow, arLp);
-
-        LinearLayout aBtns = new LinearLayout(this);
-        aBtns.setOrientation(LinearLayout.HORIZONTAL);
-        studioApiBtn = QaiTheme.primaryButton(this, "Start API & Wear Bridge");
-        studioApiBtn.setOnClickListener(v -> toggleApiBridge());
-        LinearLayout.LayoutParams ab1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        ab1.rightMargin = dp(6);
-        aBtns.addView(studioApiBtn, ab1);
-
-        Button btnCopyCurl = QaiTheme.secondaryButton(this, "Copy URL", QaiTheme.BORDER_STRONG, QaiTheme.TEXT_SECOND);
-        btnCopyCurl.setOnClickListener(v -> {
-            String url = "http://" + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/v1";
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI API", url));
-            Toast.makeText(this, "Copied: " + url, Toast.LENGTH_SHORT).show();
-        });
-        aBtns.addView(btnCopyCurl);
-        aCard.addView(aBtns, matchWrap());
-
-        /* 4. Wear OS Watch Companion App Installer Card */
-        LinearLayout wCard = makeStudioCard(page, "Wear OS Watch App Installer");
-        TextView wDesc = makeCardText(wCard,
-                "Install QAI-WearOS.apk straight onto your paired watch—bundled offline inside this app.");
-        LinearLayout wRow1 = new LinearLayout(this);
-        wRow1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams wr1Lp = matchWrap();
-        wr1Lp.topMargin = dp(8);
-        wr1Lp.bottomMargin = dp(6);
-
-        Button btnShareWatch = QaiTheme.primaryButton(this, "Install on Watch");
-        btnShareWatch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        btnShareWatch.setOnClickListener(v -> showWatchInstallGuide(wDesc));
-        LinearLayout.LayoutParams wb1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        wb1.rightMargin = dp(6);
-        wRow1.addView(btnShareWatch, wb1);
-
-        Button btnSaveWatch = QaiTheme.secondaryButton(this, "Save APK", QaiTheme.BORDER_STRONG, QaiTheme.CYAN);
-        btnSaveWatch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        btnSaveWatch.setOnClickListener(v -> {
-            try {
-                File f = WearInstaller.saveToDownloads(this);
-                wDesc.setText("✓ Saved to " + f.getAbsolutePath() + "\nUse Wear Installer 2, Bugjaeger, or ADB to push to watch.");
-                wDesc.setTextColor(QaiTheme.GREEN);
-                Toast.makeText(this, "Saved: " + f.getAbsolutePath(), Toast.LENGTH_LONG).show();
-            } catch (Exception e) {
-                Toast.makeText(this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        });
-        wRow1.addView(btnSaveWatch, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        wCard.addView(wRow1, wr1Lp);
-
-        LinearLayout wRow2 = new LinearLayout(this);
-        wRow2.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnWatchUrl = QaiTheme.secondaryButton(this, "Copy Watch URL", QaiTheme.BORDER_STRONG, QaiTheme.TEXT_SECOND);
-        btnWatchUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnWatchUrl.setOnClickListener(v -> {
-            if (!apiServer.isRunning()) toggleApiBridge();
-            String url = "http://" + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/wear/QAI-WearOS.apk";
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI Watch APK URL", url));
-            wDesc.setText("Direct watch download URL:\n" + url);
-            wDesc.setTextColor(QaiTheme.CYAN);
-            Toast.makeText(this, "Copied watch URL!", Toast.LENGTH_SHORT).show();
-        });
-        LinearLayout.LayoutParams wb2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        wb2.rightMargin = dp(6);
-        wRow2.addView(btnWatchUrl, wb2);
-
-        Button btnWatchAdb = QaiTheme.secondaryButton(this, "Copy ADB Cmd", QaiTheme.BORDER_STRONG, QaiTheme.TEXT_SECOND);
-        btnWatchAdb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnWatchAdb.setOnClickListener(v -> {
-            try { WearInstaller.saveToDownloads(this); } catch (Exception ignored) {}
-            String cmd = "adb install -r " + WearInstaller.PUBLIC_DOWNLOAD_PATH;
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI Watch ADB", cmd));
-            Toast.makeText(this, "Copied: " + cmd, Toast.LENGTH_LONG).show();
-        });
-        wRow2.addView(btnWatchAdb, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        wCard.addView(wRow2, matchWrap());
-
-        /* 5. Exports & Auto-Save Locations Card */
-        LinearLayout eCard = makeStudioCard(page, "Save Locations & Chat Export");
-        studioPathsText = makeCardText(eCard, "");
-        studioImgDirIn = makeDarkInput(imageSaveDir, "Auto-save folder for images");
-        LinearLayout.LayoutParams idLp = matchWrap();
-        idLp.topMargin = dp(8);
-        idLp.bottomMargin = dp(6);
-        eCard.addView(studioImgDirIn, idLp);
-
-        studioExpDirIn = makeDarkInput(exportSaveDir, "Chat export folder (.md / .pdf)");
-        LinearLayout.LayoutParams edLp = matchWrap();
-        edLp.bottomMargin = dp(8);
-        eCard.addView(studioExpDirIn, edLp);
-
-        Button btnSavePaths = QaiTheme.secondaryButton(this, "Save Folders", QaiTheme.BORDER_STRONG, QaiTheme.CYAN);
-        btnSavePaths.setOnClickListener(v -> saveFolderSettings());
-        eCard.addView(btnSavePaths, matchWrap());
-
-        LinearLayout exRow = new LinearLayout(this);
-        exRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams exLp = matchWrap();
-        exLp.topMargin = dp(8);
-        Button btnMd = QaiTheme.secondaryButton(this, "Export .md", QaiTheme.BORDER_STRONG, QaiTheme.TEXT_PRIMARY);
-        btnMd.setOnClickListener(v -> exportCurrentChat(false));
-        LinearLayout.LayoutParams ex1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        ex1.rightMargin = dp(6);
-        exRow.addView(btnMd, ex1);
-        Button btnPdf = QaiTheme.secondaryButton(this, "Export .pdf", QaiTheme.BLUE, QaiTheme.TEXT_PRIMARY);
-        btnPdf.setOnClickListener(v -> exportCurrentChat(true));
-        exRow.addView(btnPdf, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        eCard.addView(exRow, exLp);
-
-        /* 5. Default Digital Assistant Card */
-        LinearLayout dCard = makeStudioCard(page, "System Voice Assistant");
-        makeCardText(dCard, "Use " + APP_BRAND + " as your default Android assistant over Gemini.");
-        Button btnDef = QaiTheme.secondaryButton(this, "Open Default Assistant Settings", QaiTheme.BORDER_STRONG, QaiTheme.CYAN);
-        LinearLayout.LayoutParams dfLp = matchWrap();
-        dfLp.topMargin = dp(8);
-        btnDef.setOnClickListener(v -> openDefaultAssistantSettings());
-        dCard.addView(btnDef, dfLp);
-
-        sv.addView(page);
-        return sv;
-    }
-
-    private LinearLayout makeStudioCard(LinearLayout parent, String titleText) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.BORDER, 16));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        LinearLayout.LayoutParams lp = matchWrap();
-        lp.bottomMargin = dp(12);
-
-        TextView t = new TextView(this);
-        t.setText(titleText);
-        t.setTextColor(QaiTheme.TEXT_PRIMARY);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, 0, 0, dp(4));
-        card.addView(t);
-
-        parent.addView(card, lp);
-        return card;
-    }
-
-    private TextView makeCardText(LinearLayout card, String text) {
+    private void addDrawerSection(LinearLayout parent, String title) {
         TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(QaiTheme.TEXT_MUTED);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        tv.setLineSpacing(dp(2), 1f);
-        card.addView(tv);
-        return tv;
+        tv.setText(title);
+        tv.setTextColor(QaiTheme.TEXT_DIM);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setLetterSpacing(0.10f);
+        tv.setPadding(dp(10), dp(14), dp(10), dp(6));
+        parent.addView(tv);
     }
 
-    private EditText makeDarkInput(String value, String hint) {
-        EditText et = new EditText(this);
-        et.setText(value);
-        et.setHint(hint);
-        et.setHintTextColor(QaiTheme.TEXT_DIM);
-        et.setTextColor(QaiTheme.TEXT_PRIMARY);
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        et.setBackground(QaiTheme.card(this, QaiTheme.BG_ABYSS, QaiTheme.BORDER, 10));
-        et.setPadding(dp(12), dp(8), dp(12), dp(8));
-        return et;
+    private TextView addDrawerRow(LinearLayout parent, QaiIconView.Icon icon, int tint,
+                                  String title, String subtitle, Runnable onClick) {
+        TextView[] holder = new TextView[1];
+        LinearLayout row = buildDrawerRowBase(icon, tint, title, subtitle, holder, null, onClick);
+        parent.addView(row, matchWrap());
+        return holder[0];
+    }
+
+    private TextView addDrawerRowSubtitle(LinearLayout parent, QaiIconView.Icon icon, int tint,
+                                          String title, String subtitle, Runnable onClick) {
+        TextView[] subHolder = new TextView[1];
+        LinearLayout row = buildDrawerRowBase(icon, tint, title, subtitle, null, subHolder, onClick);
+        parent.addView(row, matchWrap());
+        return subHolder[0];
+    }
+
+    private LinearLayout buildDrawerRowBase(QaiIconView.Icon icon, int tint, String title,
+                                            String subtitle, TextView[] titleOut, TextView[] subOut,
+                                            Runnable onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(QaiTheme.rippleCard(this, Color.TRANSPARENT, Color.TRANSPARENT, 12));
+        row.setPadding(dp(10), dp(10), dp(10), dp(10));
+        row.setOnClickListener(v -> onClick.run());
+
+        QaiIconView iv = new QaiIconView(this, icon, tint);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        iLp.rightMargin = dp(12);
+        row.addView(iv, iLp);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        TextView tv = new TextView(this);
+        tv.setText(title);
+        tv.setTextColor(QaiTheme.TEXT_PRIMARY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        col.addView(tv);
+        if (titleOut != null) titleOut[0] = tv;
+
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sv = new TextView(this);
+            sv.setText(subtitle);
+            sv.setTextColor(QaiTheme.TEXT_DIM);
+            sv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            col.addView(sv);
+            if (subOut != null) subOut[0] = sv;
+        }
+        row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private interface BoolListener { void onChange(boolean value); }
+
+    private Switch addDrawerSwitch(LinearLayout parent, QaiIconView.Icon icon, String label,
+                                   boolean initial, BoolListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(8), dp(8), dp(8));
+
+        QaiIconView iv = new QaiIconView(this, icon, QaiTheme.TEXT_SECOND);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        iLp.rightMargin = dp(12);
+        row.addView(iv, iLp);
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(QaiTheme.TEXT_PRIMARY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Switch sw = new Switch(this);
+        sw.setChecked(initial);
+        sw.setOnCheckedChangeListener((b, isChecked) -> listener.onChange(isChecked));
+        row.addView(sw);
+
+        row.setOnClickListener(v -> sw.toggle());
+        parent.addView(row, matchWrap());
+        return sw;
+    }
+
+    private void toggleDrawer() {
+        if (drawerOpen) closeDrawer();
+        else openDrawer();
+    }
+
+    private void openDrawer() {
+        refreshDrawerState();
+        drawerOpen = true;
+        drawerOverlay.setVisibility(View.VISIBLE);
+        drawerScrim.animate().alpha(1f).setDuration(200).start();
+        drawerPanel.animate().translationX(0f).setDuration(240)
+                .setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    private void closeDrawer() {
+        if (!drawerOpen) return;
+        drawerOpen = false;
+        drawerScrim.animate().alpha(0f).setDuration(180).start();
+        drawerPanel.animate().translationX(-drawerWidthPx).setDuration(200)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> drawerOverlay.setVisibility(View.GONE)).start();
+    }
+
+    private void setChatLogVisible(boolean visible) {
+        chatLogVisible = visible;
+        chatScroll.setVisibility(visible ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams faceLp = (LinearLayout.LayoutParams) faceView.getLayoutParams();
+        if (visible) {
+            faceLp.height = dp(148);
+            faceLp.weight = 0f;
+            faceCaption.setVisibility(View.GONE);
+            faceMeta.setVisibility(View.GONE);
+        } else {
+            faceLp.height = 0;
+            faceLp.weight = 1f;
+            faceCaption.setVisibility(View.VISIBLE);
+            faceMeta.setVisibility(View.VISIBLE);
+        }
+        faceView.setLayoutParams(faceLp);
+        if (drawerChatToggleLabel != null) {
+            drawerChatToggleLabel.setText(visible ? "Hide Chat Log" : "Show Chat Log");
+        }
+        if (visible) scrollToBottom();
     }
 
     /* ==================== STATE REFRESH ==================== */
@@ -1027,115 +818,89 @@ public class MainActivity extends Activity {
         Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
 
         if (runtime.isReady()) {
-            headerStatusBadge.setText("● Ready");
-            headerStatusBadge.setTextColor(QaiTheme.GREEN);
-            headerStatusBadge.setBackground(QaiTheme.card(this, QaiTheme.GREEN_BG, QaiTheme.GREEN, 20));
-            heroStatus.setText("Qwen4-35B-A3B loaded · " + runtime.getHotExperts() + "/256 hot experts");
-            heroStatus.setTextColor(QaiTheme.GREEN);
-            btnHeroAction.setVisibility(View.GONE);
-            heroProgress.setVisibility(View.GONE);
+            setStatusDot(QaiTheme.GREEN, "Ready");
+            if (!generating && !listening) {
+                faceView.setState(QaiFaceView.STATE_IDLE);
+                if (chatHistory.isEmpty()) {
+                    faceCaption.setText("Tap eyes to speak");
+                    faceMeta.setText(runtime.getHotExperts() + "/256 hot experts ready");
+                }
+            }
         } else if (loadingModel) {
-            headerStatusBadge.setText("● Loading");
-            headerStatusBadge.setTextColor(QaiTheme.AMBER);
-            headerStatusBadge.setBackground(QaiTheme.card(this, QaiTheme.AMBER_BG, QaiTheme.AMBER, 20));
-            btnHeroAction.setEnabled(false);
-            heroProgress.setVisibility(View.VISIBLE);
+            setStatusDot(QaiTheme.CYAN, "Loading");
+            faceView.setState(QaiFaceView.STATE_LOADING);
         } else if (!permOk) {
-            headerStatusBadge.setText("● Storage");
-            headerStatusBadge.setTextColor(QaiTheme.AMBER);
-            headerStatusBadge.setBackground(QaiTheme.card(this, QaiTheme.AMBER_BG, QaiTheme.AMBER, 20));
-            heroStatus.setText("Grant All Files Access to load your 24 GB Qwen4 pack.");
-            btnHeroAction.setVisibility(View.VISIBLE);
-            btnHeroAction.setEnabled(true);
-            btnHeroAction.setText("Grant Storage Access");
+            setStatusDot(QaiTheme.AMBER, "Storage");
+            faceView.setState(QaiFaceView.STATE_IDLE);
+            faceCaption.setText("Open menu to grant storage access");
+            faceMeta.setText("");
         } else if (!st.ready) {
-            headerStatusBadge.setText("● Pack Missing");
-            headerStatusBadge.setTextColor(QaiTheme.RED);
-            headerStatusBadge.setBackground(QaiTheme.card(this, QaiTheme.RED_BG, QaiTheme.RED, 20));
-            heroStatus.setText(String.format(Locale.US, "Found %d/%d files in %s", st.foundCount, st.totalCount, st.dir.getAbsolutePath()));
-            btnHeroAction.setVisibility(View.VISIBLE);
-            btnHeroAction.setEnabled(true);
-            btnHeroAction.setText("Open Studio");
+            setStatusDot(QaiTheme.RED, "No Pack");
+            faceView.setState(QaiFaceView.STATE_IDLE);
+            faceCaption.setText("Model pack missing (" + st.foundCount + "/" + st.totalCount + ")");
+            faceMeta.setText(st.dir.getAbsolutePath());
         } else {
-            double avail = Qwen4Runtime.readAvailableRamGb();
-            int hot = Qwen4Runtime.computeHotExperts(avail);
-            headerStatusBadge.setText("● Ready to Load");
-            headerStatusBadge.setTextColor(QaiTheme.CYAN);
-            headerStatusBadge.setBackground(QaiTheme.card(this, 0xFF0E2233, QaiTheme.CYAN, 20));
-            heroStatus.setText(String.format(Locale.US, "✓ %d/%d files ready (%.1f GB) · %d/256 hot experts",
-                    st.foundCount, st.totalCount, st.totalBytes / 1e9, hot));
-            btnHeroAction.setVisibility(View.VISIBLE);
-            btnHeroAction.setEnabled(true);
-            btnHeroAction.setText("Load Qwen4-35B-A3B");
+            setStatusDot(QaiTheme.CYAN, "Standby");
+            faceView.setState(QaiFaceView.STATE_IDLE);
+            faceCaption.setText("Ready to load Qwen4-35B-A3B");
+            faceMeta.setText("Open menu to load model");
         }
 
-        refreshStudioTab();
-        refreshVoiceTab();
+        updateSpeakerUi();
+        refreshDrawerState();
     }
 
-    private void refreshStudioTab() {
-        if (studioModelStatus == null) return;
+    private void refreshDrawerState() {
+        if (drawerModelStatus == null) return;
         double avail = Qwen4Runtime.readAvailableRamGb();
         double total = Qwen4Runtime.readDeviceRamGb();
         int hot = Qwen4Runtime.computeHotExperts(avail);
         int usedPct = (int) Math.max(0, Math.min(100, Math.round(100.0 * (total - avail) / total)));
-        studioRamBar.setProgress(usedPct);
+        drawerRamBar.setProgress(usedPct);
 
         Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
-        studioModelStatus.setText(String.format(Locale.US,
-                "Pack: %d/%d files (%.1f GB)\nRAM: %.1f GB free / %.1f GB total → %d/256 hot experts\nStatus: %s",
+        drawerModelStatus.setText(String.format(Locale.US,
+                "Pack: %d/%d files (%.1f GB)\nRAM: %.1f / %.1f GB free (%d hot experts)\nStatus: %s",
                 st.foundCount, st.totalCount, st.totalBytes / 1e9, avail, total, hot,
-                runtime.isReady() ? "Loaded & Running ✓" : (loadingModel ? "Loading..." : "Unloaded")));
-        studioModelBtn.setText(runtime.isReady() ? "Unload Qwen4-35B-A3B" : (hasAllFilesAccess() ? "Load Qwen4-35B-A3B" : "Grant Storage Access"));
+                runtime.isReady() ? "Loaded" : (loadingModel ? "Loading..." : "Unloaded")));
 
-        /* Image model selector state */
-        boolean isSdxs = ImageGenRuntime.MODEL_KEY_SDXS.equals(selectedImageModelKey);
-        btnSelSdxs.setText((isSdxs ? "● " : "○ ") + "SDXS-512 (683MB)");
-        btnSelSdxs.setBackground(QaiTheme.rippleCard(this, isSdxs ? QaiTheme.BLUE_DEEP : QaiTheme.BG_CARD_ALT,
-                isSdxs ? QaiTheme.BLUE : QaiTheme.BORDER, 10));
-        btnSelSdxs.setTextColor(isSdxs ? Color.WHITE : QaiTheme.TEXT_MUTED);
+        drawerModelActionLabel.setText(runtime.isReady()
+                ? "Unload Qwen4-35B-A3B"
+                : (hasAllFilesAccess() ? "Load Qwen4-35B-A3B" : "Grant Storage Access"));
 
-        btnSelTurbo.setText((!isSdxs ? "● " : "○ ") + "SD-Turbo (1.8GB)");
-        btnSelTurbo.setBackground(QaiTheme.rippleCard(this, !isSdxs ? QaiTheme.BLUE_DEEP : QaiTheme.BG_CARD_ALT,
-                !isSdxs ? QaiTheme.BLUE : QaiTheme.BORDER, 10));
-        btnSelTurbo.setTextColor(!isSdxs ? Color.WHITE : QaiTheme.TEXT_MUTED);
+        if (swAutoLoad != null && swAutoLoad.isChecked() != autoLoadModel) swAutoLoad.setChecked(autoLoadModel);
+        if (swBootLaunch != null && swBootLaunch.isChecked() != launchAtStartup) swBootLaunch.setChecked(launchAtStartup);
+        if (swTts != null && swTts.isChecked() != ttsAutoSpeak) swTts.setChecked(ttsAutoSpeak);
 
-        File exact = ImageGenRuntime.findModelByKey(selectedImageModelKey,
-                ImageGenRuntime.DEFAULT_MODELS_DIR, ImageGenRuntime.ALT_MODELS_DIR, "/sdcard/Download");
-        if (downloadingModel) {
-            studioDlBtn.setText("Cancel Download");
-            studioDlBar.setVisibility(View.VISIBLE);
-        } else if (exact != null) {
-            int steps = ImageGenRuntime.defaultStepsFor(exact);
-            studioImgStatus.setText(String.format(Locale.US, "✓ Installed: %s (%.0f MB · %d step%s)",
-                    exact.getName(), exact.length() / 1e6, steps, steps > 1 ? "s" : ""));
-            studioImgStatus.setTextColor(QaiTheme.GREEN);
-            studioDlBtn.setText("✓ Ready (" + (isSdxs ? "SDXS-512" : "SD-Turbo") + ")");
-            studioDlBar.setVisibility(View.GONE);
-        } else {
-            studioImgStatus.setText("Selected: " + ImageGenRuntime.displayNameForKey(selectedImageModelKey) + " · Not downloaded");
-            studioImgStatus.setTextColor(QaiTheme.AMBER);
-            studioDlBtn.setText("Download " + (isSdxs ? "SDXS-512 (683 MB)" : "SD-Turbo (1.85 GB)"));
-            studioDlBar.setVisibility(View.GONE);
+        if (drawerChatToggleLabel != null) {
+            drawerChatToggleLabel.setText(chatLogVisible ? "Hide Chat Log" : "Show Chat Log");
         }
-
-        if (apiServer.isRunning()) {
-            studioApiStatus.setText(String.format(Locale.US,
-                    "● Active at http://%s:%d/v1\nWear OS auto-discovery (_qai._tcp.) ON · Auth: %s",
-                    OpenAiServer.getLocalIpAddress(), apiServer.getPort(),
-                    apiServer.isAuthEnabled() ? "Bearer Key" : "Open"));
-            studioApiStatus.setTextColor(QaiTheme.GREEN);
-            studioApiBtn.setText("Stop Bridge & API");
-        } else {
-            studioApiStatus.setText("Stopped · Start to enable OpenAI API & Wear OS watch queries");
-            studioApiStatus.setTextColor(QaiTheme.TEXT_MUTED);
-            studioApiBtn.setText("Start API & Wear Bridge");
+        if (drawerImgSubtitle != null) {
+            drawerImgSubtitle.setText("Selected: " + ImageGenRuntime.displayNameForKey(selectedImageModelKey));
         }
-
-        studioPathsText.setText("Current chat messages: " + chatHistory.size());
+        if (drawerApiSubtitle != null) {
+            drawerApiSubtitle.setText(apiServer.isRunning()
+                    ? ("Live on " + OpenAiServer.getLocalIpAddress() + ":" + apiServer.getPort())
+                    : "Local HTTP endpoint & Wear bridge");
+        }
     }
 
-    /* ==================== ACTIONS ==================== */
+    private void setStatusDot(int color, String text) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(color);
+        statusDot.setBackground(d);
+        headerStatusText.setText(text);
+        headerStatusText.setTextColor(color);
+    }
+
+    private void updateSpeakerUi() {
+        if (speakerIcon == null) return;
+        speakerIcon.setIcon(ttsAutoSpeak ? QaiIconView.Icon.SPEAKER_ON : QaiIconView.Icon.SPEAKER_OFF);
+        speakerIcon.setTint(ttsAutoSpeak ? QaiTheme.CYAN : QaiTheme.TEXT_DIM);
+    }
+
+    /* ==================== MODEL LOADING ==================== */
 
     private void onLoadOrGrantClick() {
         if (!hasAllFilesAccess()) {
@@ -1144,7 +909,7 @@ public class MainActivity extends Activity {
         }
         Qwen4Runtime.PackStatus st = Qwen4Runtime.inspectPack(Qwen4Runtime.DEFAULT_PACK_DIR);
         if (!st.ready) {
-            switchTab(TAB_STUDIO);
+            Toast.makeText(this, "Model pack missing at " + st.dir.getAbsolutePath(), Toast.LENGTH_LONG).show();
             return;
         }
         startQwen4Engine();
@@ -1156,28 +921,310 @@ public class MainActivity extends Activity {
         if (!st.ready) return;
 
         loadingModel = true;
+        faceView.setState(QaiFaceView.STATE_LOADING);
+        faceCaption.setText("Waking up Qwen4-35B-A3B...");
+        faceMeta.setText("Allocating hot expert cache");
         refreshAllState();
+
         executor.execute(() -> {
             try {
                 runtime.start(getApplicationContext(), st.dir, msg -> runOnUiThread(() -> {
-                    heroStatus.setText(msg);
-                    if (studioModelStatus != null) studioModelStatus.setText(msg);
+                    faceMeta.setText(msg);
+                    if (drawerModelStatus != null) drawerModelStatus.setText(msg);
                 }));
                 runOnUiThread(() -> {
                     loadingModel = false;
+                    faceView.setState(QaiFaceView.STATE_IDLE);
                     refreshAllState();
                     Toast.makeText(this, "Qwen4-35B-A3B Ready", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     loadingModel = false;
+                    faceView.setState(QaiFaceView.STATE_IDLE);
+                    faceCaption.setText("Failed to load model");
+                    faceMeta.setText(e.getMessage());
                     refreshAllState();
-                    heroStatus.setText("Error: " + e.getMessage());
-                    heroStatus.setTextColor(QaiTheme.RED);
                 });
             }
         });
     }
+
+    /* ==================== SIDE MENU DIALOGS ==================== */
+
+    private void showToolsDialog() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(12));
+
+        Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int pct = -1;
+        if (bat != null) {
+            int l = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int s = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            if (l >= 0 && s > 0) pct = Math.round(100f * l / s);
+        }
+        double avail = Qwen4Runtime.readAvailableRamGb();
+        double total = Qwen4Runtime.readDeviceRamGb();
+        TextView vitals = new TextView(this);
+        vitals.setText(String.format(Locale.US,
+                "%s  |  Battery: %d%%  |  RAM: %.1f/%.1f GB free",
+                DEVICE_FULL, pct, avail, total));
+        vitals.setTextColor(QaiTheme.TEXT_SECOND);
+        vitals.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        vitals.setPadding(0, 0, 0, dp(12));
+        box.addView(vitals);
+
+        AlertDialog[] dlgRef = new AlertDialog[1];
+        for (DeviceToolExecutor.ToolSpec spec : DeviceToolExecutor.CATALOG) {
+            LinearLayout row = buildDrawerRowBase(toolIconFor(spec.name), QaiTheme.CYAN,
+                    spec.label, spec.sampleCommand, null, null, () -> {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        if ("generate_image".equals(spec.name)) {
+                            runImageGeneration("minimalist glowing landscape at night");
+                        } else {
+                            DeviceToolExecutor.ToolResult r = DeviceToolExecutor.tryDirectCommand(this, spec.sampleCommand);
+                            Toast.makeText(this, r.matched ? r.summary : spec.sampleCommand, Toast.LENGTH_SHORT).show();
+                        }
+                    });
+            box.addView(row, matchWrap());
+        }
+
+        sv.addView(box);
+        dlgRef[0] = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Device Tools")
+                .setView(sv)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private QaiIconView.Icon toolIconFor(String name) {
+        if (name == null) return QaiIconView.Icon.TOOLS;
+        if (name.contains("flash")) return QaiIconView.Icon.FLASH;
+        if (name.contains("alarm") || name.contains("timer")) return QaiIconView.Icon.CLOCK;
+        if (name.contains("volume") || name.contains("mute")) return QaiIconView.Icon.VOLUME;
+        if (name.contains("app")) return QaiIconView.Icon.APPS;
+        if (name.contains("battery") || name.contains("status")) return QaiIconView.Icon.BATTERY;
+        if (name.contains("search") || name.contains("web")) return QaiIconView.Icon.SEARCH;
+        if (name.contains("note")) return QaiIconView.Icon.NOTE;
+        if (name.contains("call")) return QaiIconView.Icon.PHONE;
+        if (name.contains("sms") || name.contains("text")) return QaiIconView.Icon.SMS;
+        if (name.contains("image")) return QaiIconView.Icon.IMAGE;
+        return QaiIconView.Icon.TOOLS;
+    }
+
+    private void showImageGenDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(14), dp(18), dp(10));
+
+        dlgImgStatus = new TextView(this);
+        dlgImgStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        dlgImgStatus.setTextColor(QaiTheme.TEXT_SECOND);
+        box.addView(dlgImgStatus);
+
+        LinearLayout selRow = new LinearLayout(this);
+        selRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams srLp = matchWrap();
+        srLp.topMargin = dp(10);
+        srLp.bottomMargin = dp(10);
+
+        dlgSelSdxs = QaiTheme.secondaryButton(this, "SDXS-512 (683MB)", QaiTheme.BORDER, QaiTheme.TEXT_MUTED);
+        dlgSelSdxs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        dlgSelSdxs.setOnClickListener(v -> {
+            if (downloadingModel) return;
+            selectImageModel(ImageGenRuntime.MODEL_KEY_SDXS);
+            refreshImageDialog();
+        });
+        LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        s1.rightMargin = dp(6);
+        selRow.addView(dlgSelSdxs, s1);
+
+        dlgSelTurbo = QaiTheme.secondaryButton(this, "SD-Turbo (1.8GB)", QaiTheme.BORDER, QaiTheme.TEXT_MUTED);
+        dlgSelTurbo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        dlgSelTurbo.setOnClickListener(v -> {
+            if (downloadingModel) return;
+            selectImageModel(ImageGenRuntime.MODEL_KEY_SDTURBO);
+            refreshImageDialog();
+        });
+        selRow.addView(dlgSelTurbo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(selRow, srLp);
+
+        dlgDlBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        dlgDlBar.setMax(100);
+        dlgDlBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        dLp.bottomMargin = dp(8);
+        box.addView(dlgDlBar, dLp);
+
+        dlgDlBtn = QaiTheme.primaryButton(this, "Download Model");
+        dlgDlBtn.setOnClickListener(v -> onDownloadImageModelClick());
+        box.addView(dlgDlBtn, matchWrap());
+
+        EditText pIn = makeDarkInput("", "Prompt (e.g. futuristic city at dawn)");
+        LinearLayout.LayoutParams pLp = matchWrap();
+        pLp.topMargin = dp(12);
+        box.addView(pIn, pLp);
+
+        refreshImageDialog();
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Image Generation")
+                .setView(box)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Generate", (d, w) -> {
+                    String p = pIn.getText().toString().trim();
+                    if (!p.isEmpty()) runImageGeneration(p);
+                })
+                .show();
+    }
+
+    private void refreshImageDialog() {
+        if (dlgImgStatus == null || dlgSelSdxs == null || dlgSelTurbo == null || dlgDlBtn == null) return;
+        boolean isSdxs = ImageGenRuntime.MODEL_KEY_SDXS.equals(selectedImageModelKey);
+        dlgSelSdxs.setText(isSdxs ? "SDXS-512 (Selected)" : "SDXS-512 (683MB)");
+        dlgSelSdxs.setBackground(QaiTheme.rippleCard(this,
+                isSdxs ? QaiTheme.BLUE_DEEP : QaiTheme.BG_CARD_ALT,
+                isSdxs ? QaiTheme.BLUE : QaiTheme.BORDER, 10));
+        dlgSelSdxs.setTextColor(isSdxs ? Color.WHITE : QaiTheme.TEXT_MUTED);
+
+        dlgSelTurbo.setText(!isSdxs ? "SD-Turbo (Selected)" : "SD-Turbo (1.8GB)");
+        dlgSelTurbo.setBackground(QaiTheme.rippleCard(this,
+                !isSdxs ? QaiTheme.BLUE_DEEP : QaiTheme.BG_CARD_ALT,
+                !isSdxs ? QaiTheme.BLUE : QaiTheme.BORDER, 10));
+        dlgSelTurbo.setTextColor(!isSdxs ? Color.WHITE : QaiTheme.TEXT_MUTED);
+
+        File exact = ImageGenRuntime.findModelByKey(selectedImageModelKey,
+                ImageGenRuntime.DEFAULT_MODELS_DIR, ImageGenRuntime.ALT_MODELS_DIR, "/sdcard/Download");
+        if (downloadingModel) {
+            dlgDlBtn.setText("Cancel Download");
+            dlgDlBar.setVisibility(View.VISIBLE);
+        } else if (exact != null) {
+            int steps = ImageGenRuntime.defaultStepsFor(exact);
+            dlgImgStatus.setText(String.format(Locale.US, "Installed: %s (%.0f MB, %d step%s)",
+                    exact.getName(), exact.length() / 1e6, steps, steps > 1 ? "s" : ""));
+            dlgImgStatus.setTextColor(QaiTheme.GREEN);
+            dlgDlBtn.setText("Ready (" + (isSdxs ? "SDXS-512" : "SD-Turbo") + ")");
+            dlgDlBar.setVisibility(View.GONE);
+        } else {
+            dlgImgStatus.setText("Selected: " + ImageGenRuntime.displayNameForKey(selectedImageModelKey) + " (not downloaded)");
+            dlgImgStatus.setTextColor(QaiTheme.AMBER);
+            dlgDlBtn.setText("Download " + (isSdxs ? "SDXS-512 (683 MB)" : "SD-Turbo (1.85 GB)"));
+            dlgDlBar.setVisibility(View.GONE);
+        }
+    }
+
+    private void showApiDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(14), dp(18), dp(10));
+
+        TextView st = new TextView(this);
+        st.setText(apiServer.isRunning()
+                ? ("Active at http://" + OpenAiServer.getLocalIpAddress() + ":" + apiServer.getPort() + "/v1\nWear OS _qai._tcp. discovery ON")
+                : "Stopped. Start to serve OpenAI-compatible HTTP API and Wear OS queries.");
+        st.setTextColor(apiServer.isRunning() ? QaiTheme.GREEN : QaiTheme.TEXT_MUTED);
+        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        box.addView(st);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = matchWrap();
+        rLp.topMargin = dp(10);
+
+        EditText portIn = makeDarkInput(String.valueOf(savedApiPort), "Port");
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(84), LinearLayout.LayoutParams.WRAP_CONTENT);
+        pLp.rightMargin = dp(8);
+        row.addView(portIn, pLp);
+
+        EditText keyIn = makeDarkInput(savedApiKey, "Optional API key (blank = open)");
+        row.addView(keyIn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(row, rLp);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("OpenAI API & Wear Bridge")
+                .setView(box)
+                .setNeutralButton("Copy URL", (d, w) -> {
+                    String url = "http://" + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/v1";
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI API", url));
+                    Toast.makeText(this, "Copied: " + url, Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Close", null)
+                .setPositiveButton(apiServer.isRunning() ? "Stop Bridge" : "Start Bridge", (d, w) -> {
+                    if (apiServer.isRunning()) {
+                        toggleApiBridge(savedApiPort, savedApiKey);
+                    } else {
+                        int port = 8080;
+                        try { port = Integer.parseInt(portIn.getText().toString().trim()); }
+                        catch (Exception ignored) {}
+                        toggleApiBridge(port, keyIn.getText().toString().trim());
+                    }
+                })
+                .show();
+    }
+
+    private void showExportDialog() {
+        if (chatHistory.isEmpty()) {
+            Toast.makeText(this, "No messages to export yet.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Export Conversation")
+                .setItems(new String[] { "Markdown (.md)", "PDF Document (.pdf)" }, (d, which) ->
+                        exportCurrentChat(which == 1))
+                .show();
+    }
+
+    private void showFoldersDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(14), dp(18), dp(10));
+
+        TextView l1 = new TextView(this);
+        l1.setText("Image auto-save folder:");
+        l1.setTextColor(QaiTheme.TEXT_MUTED);
+        l1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        box.addView(l1);
+
+        EditText imgIn = makeDarkInput(imageSaveDir, ImageGenRuntime.OUTPUT_GALLERY_DIR);
+        LinearLayout.LayoutParams lp1 = matchWrap();
+        lp1.topMargin = dp(4);
+        lp1.bottomMargin = dp(10);
+        box.addView(imgIn, lp1);
+
+        TextView l2 = new TextView(this);
+        l2.setText("Chat export folder (.md / .pdf):");
+        l2.setTextColor(QaiTheme.TEXT_MUTED);
+        l2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        box.addView(l2);
+
+        EditText expIn = makeDarkInput(exportSaveDir, ChatExporter.DEFAULT_EXPORT_DIR);
+        LinearLayout.LayoutParams lp2 = matchWrap();
+        lp2.topMargin = dp(4);
+        box.addView(expIn, lp2);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Save Locations")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (d, w) -> {
+                    String ni = imgIn.getText().toString().trim();
+                    String ne = expIn.getText().toString().trim();
+                    if (!ni.isEmpty()) imageSaveDir = ni;
+                    if (!ne.isEmpty()) exportSaveDir = ne;
+                    imageRuntime.setOutputDirPath(imageSaveDir);
+                    getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
+                            .putString("image_save_dir", imageSaveDir)
+                            .putString("export_save_dir", exportSaveDir).apply();
+                    Toast.makeText(this, "Folders saved", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    /* ==================== ACTIONS ==================== */
 
     private void selectImageModel(String key) {
         selectedImageModelKey = ImageGenRuntime.MODEL_KEY_SDTURBO.equals(key)
@@ -1185,6 +1232,7 @@ public class MainActivity extends Activity {
         imageRuntime.setSelectedModelKey(selectedImageModelKey);
         getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
                 .putString("selected_image_model", selectedImageModelKey).apply();
+        refreshDrawerState();
     }
 
     private void onDownloadImageModelClick() {
@@ -1199,25 +1247,25 @@ public class MainActivity extends Activity {
         File already = ImageGenRuntime.findModelByKey(selectedImageModelKey,
                 ImageGenRuntime.DEFAULT_MODELS_DIR, ImageGenRuntime.ALT_MODELS_DIR, "/sdcard/Download");
         if (already != null) {
-            Toast.makeText(this, already.getName() + " is already installed!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, already.getName() + " is already installed", Toast.LENGTH_SHORT).show();
             return;
         }
         String url = ImageGenRuntime.urlForKey(selectedImageModelKey);
         String fname = ImageGenRuntime.filenameForKey(selectedImageModelKey);
         downloadingModel = true;
         downloadCancelFlag.set(false);
-        studioDlBar.setProgress(0);
-        refreshStudioTab();
+        if (dlgDlBar != null) dlgDlBar.setProgress(0);
+        refreshImageDialog();
 
         imageExecutor.execute(() -> ImageGenRuntime.downloadModel(
                 url, fname, ImageGenRuntime.DEFAULT_MODELS_DIR, downloadCancelFlag,
                 new ImageGenRuntime.DownloadListener() {
                     @Override public void onProgress(long dl, long tot) {
                         runOnUiThread(() -> {
-                            if (tot > 0) {
+                            if (tot > 0 && dlgDlBar != null && dlgImgStatus != null) {
                                 int pct = (int) ((100L * dl) / tot);
-                                studioDlBar.setProgress(pct);
-                                studioImgStatus.setText(String.format(Locale.US, "Downloading %s: %.1f/%.1f MB (%d%%)",
+                                dlgDlBar.setProgress(pct);
+                                dlgImgStatus.setText(String.format(Locale.US, "Downloading %s: %.1f/%.1f MB (%d%%)",
                                         fname, dl / 1e6, tot / 1e6, pct));
                             }
                         });
@@ -1225,32 +1273,32 @@ public class MainActivity extends Activity {
                     @Override public void onComplete(File f) {
                         runOnUiThread(() -> {
                             downloadingModel = false;
-                            refreshStudioTab();
+                            refreshImageDialog();
                             Toast.makeText(MainActivity.this, "Downloaded " + f.getName(), Toast.LENGTH_SHORT).show();
                         });
                     }
                     @Override public void onError(String m) {
                         runOnUiThread(() -> {
                             downloadingModel = false;
-                            refreshStudioTab();
-                            studioImgStatus.setText("✗ " + m);
-                            studioImgStatus.setTextColor(QaiTheme.RED);
+                            refreshImageDialog();
+                            if (dlgImgStatus != null) {
+                                dlgImgStatus.setText("Error: " + m);
+                                dlgImgStatus.setTextColor(QaiTheme.RED);
+                            }
                         });
                     }
                 }));
     }
 
-    private void toggleApiBridge() {
+    private void toggleApiBridge(int port, String apiKey) {
         if (apiServer.isRunning()) {
             apiServer.stop();
             stopService(new Intent(this, QaiForegroundService.class).setAction(QaiForegroundService.ACTION_STOP));
             refreshAllState();
             return;
         }
-        try {
-            savedApiPort = Integer.parseInt(studioPortInput.getText().toString().trim());
-        } catch (Exception ignored) { savedApiPort = 8080; }
-        savedApiKey = studioKeyInput.getText().toString().trim();
+        savedApiPort = port;
+        savedApiKey = apiKey;
         getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
                 .putInt("api_port", savedApiPort).putString("api_key", savedApiKey).apply();
         try {
@@ -1268,23 +1316,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void saveFolderSettings() {
-        String newImg = studioImgDirIn.getText().toString().trim();
-        String newExp = studioExpDirIn.getText().toString().trim();
-        if (!newImg.isEmpty()) imageSaveDir = newImg;
-        if (!newExp.isEmpty()) exportSaveDir = newExp;
-        imageRuntime.setOutputDirPath(imageSaveDir);
-        getSharedPreferences("qai_prefs", MODE_PRIVATE).edit()
-                .putString("image_save_dir", imageSaveDir)
-                .putString("export_save_dir", exportSaveDir).apply();
-        Toast.makeText(this, "Folders saved!", Toast.LENGTH_SHORT).show();
-    }
-
     private void exportCurrentChat(boolean asPdf) {
-        if (chatHistory.isEmpty()) {
-            Toast.makeText(this, "No messages to export yet.", Toast.LENGTH_SHORT).show();
-            return;
-        }
         if (!hasAllFilesAccess()) {
             requestAllFilesPermission();
             return;
@@ -1328,7 +1360,7 @@ public class MainActivity extends Activity {
             speechRecognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle b) { setListeningUi(true); }
                 @Override public void onBeginningOfSpeech() {}
-                @Override public void onRmsChanged(float rms) { if (voiceOrb != null) voiceOrb.setRmsLevel(rms); }
+                @Override public void onRmsChanged(float rms) { if (faceView != null) faceView.setRmsLevel(rms); }
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() { setListeningUi(false); }
                 @Override public void onError(int err) { setListeningUi(false); }
@@ -1337,8 +1369,9 @@ public class MainActivity extends Activity {
                     ArrayList<String> list = partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     if (list != null && !list.isEmpty()) {
                         String s = list.get(0);
-                        if (activeTab == TAB_VOICE) voiceTranscript.setText(s);
-                        else { promptInput.setText(s); promptInput.setSelection(s.length()); }
+                        promptInput.setText(s);
+                        promptInput.setSelection(s.length());
+                        faceCaption.setText(s);
                     }
                 }
                 @Override public void onResults(Bundle results) {
@@ -1366,17 +1399,20 @@ public class MainActivity extends Activity {
     private void setListeningUi(boolean active) {
         listening = active;
         runOnUiThread(() -> {
-            btnMic.setText(active ? "■" : "🎙");
-            btnMic.setBackground(QaiTheme.rippleCard(this,
-                    active ? QaiTheme.RED : QaiTheme.BG_CARD_ALT,
-                    active ? QaiTheme.RED : QaiTheme.BORDER, 20));
-            if (voiceOrb != null) voiceOrb.setState(active ? QaiOrbView.STATE_LISTENING : QaiOrbView.STATE_IDLE);
-            if (voiceStateLabel != null) voiceStateLabel.setText(active ? "Listening..." : "Tap orb to speak");
-            if (btnVoiceOrbAction != null) btnVoiceOrbAction.setText(active ? "Stop Listening" : "Start Listening");
+            micIcon.setIcon(active ? QaiIconView.Icon.STOP : QaiIconView.Icon.MIC);
+            micIcon.setTint(active ? Color.WHITE : QaiTheme.TEXT_SECOND);
+            btnMicWrap.setBackground(circleBg(active ? QaiTheme.RED : 0xFF131D30, 0));
+            if (active) {
+                faceView.setState(QaiFaceView.STATE_LISTENING);
+                faceCaption.setText("Listening...");
+                faceMeta.setText("");
+            } else if (!generating && !loadingModel) {
+                faceView.setState(QaiFaceView.STATE_IDLE);
+            }
         });
     }
 
-    /* ==================== CHAT + TOOL CALLING ==================== */
+    /* ==================== CHAT + VISION + TOOL CALLING ==================== */
 
     private void onSendClicked() {
         if (generating) {
@@ -1423,9 +1459,8 @@ public class MainActivity extends Activity {
                 pendingImageFile = prepared;
                 Bitmap thumb = BitmapFactory.decodeFile(prepared.getAbsolutePath());
                 if (thumb != null) attachThumb.setImageBitmap(thumb);
-                attachLabel.setText("Photo ready · Ask a question about it");
+                attachLabel.setText("Photo ready for Vision");
                 attachPreviewBar.setVisibility(View.VISIBLE);
-                switchTab(TAB_CHAT);
             } catch (Exception e) {
                 Toast.makeText(this, "Could not load image: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
@@ -1436,30 +1471,27 @@ public class MainActivity extends Activity {
         stopSpeaking();
         if (text.startsWith("/imagine ") || text.startsWith("/img ")) {
             String p = text.substring(text.indexOf(' ') + 1).trim();
-            if (!p.isEmpty()) {
-                switchTab(TAB_CHAT);
-                runImageGeneration(p);
-            }
+            if (!p.isEmpty()) runImageGeneration(p);
             return;
         }
 
-        /* 1. Try instant on-device tool call (works immediately even if Qwen4 isn't loaded!) */
+        /* 1. Try instant on-device tool call */
         DeviceToolExecutor.ToolResult direct = DeviceToolExecutor.tryDirectCommand(this, text);
         if (direct.matched) {
-            emptyHero.setVisibility(View.GONE);
             addBubble(text, true);
             chatHistory.add(new ChatExporter.ChatTurn("You", text, null, null));
             addToolChip(direct);
             BubbleViews replyBv = addBubble(direct.summary, false);
-            replyBv.meta.setText("⚡ Instant Device Tool · " + direct.toolName);
+            replyBv.meta.setText("Device Tool: " + direct.toolName);
             chatHistory.add(new ChatExporter.ChatTurn("Assistant", direct.summary, null, "Tool: " + direct.toolName));
-            if (activeTab == TAB_VOICE) voiceTranscript.setText(direct.summary);
+            faceCaption.setText(direct.summary);
+            faceMeta.setText(direct.toolName);
             speakText(direct.summary);
             return;
         }
 
         if (!runtime.isReady()) {
-            Toast.makeText(this, "Load Qwen4-35B-A3B in Studio or tap Load first", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Loading Qwen4-35B-A3B first...", Toast.LENGTH_SHORT).show();
             onLoadOrGrantClick();
             return;
         }
@@ -1467,29 +1499,30 @@ public class MainActivity extends Activity {
         final File attachedPhoto = pendingImageFile;
         clearAttachedImage();
 
-        emptyHero.setVisibility(View.GONE);
         generating = true;
-        btnSend.setText("■");
-        btnSend.setBackground(QaiTheme.rippleCard(this, QaiTheme.RED, QaiTheme.RED, 20));
-        if (voiceOrb != null) voiceOrb.setState(QaiOrbView.STATE_THINKING);
-        if (voiceStateLabel != null) voiceStateLabel.setText(attachedPhoto != null ? "Analyzing photo..." : "Thinking...");
+        sendIcon.setIcon(QaiIconView.Icon.STOP);
+        btnSendWrap.setBackground(circleBg(QaiTheme.RED, 0));
+        faceView.setState(QaiFaceView.STATE_THINKING);
+        faceCaption.setText(attachedPhoto != null ? "Analyzing photo..." : "Thinking...");
+        faceMeta.setText("");
 
         BubbleViews userBv = addBubble(text, true);
         if (attachedPhoto != null) {
+            setChatLogVisible(true);
             Bitmap ubmp = BitmapFactory.decodeFile(attachedPhoto.getAbsolutePath());
             if (ubmp != null) {
                 ImageView uiv = new ImageView(this);
                 uiv.setImageBitmap(ubmp);
                 uiv.setAdjustViewBounds(true);
                 uiv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(210), dp(210));
-                uLp.topMargin = dp(6);
+                LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(200), dp(200));
+                uLp.bottomMargin = dp(6);
                 userBv.bubble.addView(uiv, 0, uLp);
             }
         }
         chatHistory.add(new ChatExporter.ChatTurn("You", text,
                 attachedPhoto != null ? attachedPhoto.getAbsolutePath() : null, null));
-        final BubbleViews ab = addBubble(attachedPhoto != null ? "Encoding image with Qwen4 Vision..." : "Thinking...", false);
+        final BubbleViews ab = addBubble(attachedPhoto != null ? "Encoding image..." : "Thinking...", false);
 
         executor.execute(() -> {
             List<Qwen4VisionRuntime.ImageEmbedding> imgEmbeds = new ArrayList<>();
@@ -1499,13 +1532,16 @@ public class MainActivity extends Activity {
                     Qwen4VisionRuntime.ImageEmbedding emb = Qwen4VisionRuntime.encodeImage(
                             getApplicationContext(), packDir, attachedPhoto, Qwen4VisionRuntime.DEFAULT_MAX_TOKENS);
                     imgEmbeds.add(emb);
-                    runOnUiThread(() -> ab.meta.setText(String.format(Locale.US,
-                            "Vision encoded (%dx%d = %d tokens) in %.1fs...",
-                            emb.nx, emb.ny, emb.tokenCount(), emb.encodeSec)));
+                    runOnUiThread(() -> {
+                        String m = String.format(Locale.US, "Vision encoded (%dx%d) in %.1fs", emb.nx, emb.ny, emb.encodeSec);
+                        ab.meta.setText(m);
+                        faceMeta.setText(m);
+                    });
                 } catch (Exception e) {
                     runOnUiThread(() -> {
                         ab.body.setText("Vision Error: " + e.getMessage());
                         ab.body.setTextColor(QaiTheme.RED);
+                        faceCaption.setText("Vision Error: " + e.getMessage());
                         finishGenUi();
                     });
                     return;
@@ -1513,12 +1549,11 @@ public class MainActivity extends Activity {
             }
 
             Qwen4Tokenizer tok = runtime.getTokenizer();
-            /* When an image is attached, build a fresh turn prompt so exact token positions match `I <start>` */
             List<Integer> reqTokens = !imgEmbeds.isEmpty() ? new ArrayList<>() : conversationTokens;
             if (!hasSystemPrompt || !imgEmbeds.isEmpty()) {
                 for (int id : Qwen4Tokenizer.ROLE_SYSTEM) reqTokens.add(id);
                 reqTokens.addAll(tok.encode(
-                        "You are " + APP_BRAND + ", a sleek, concise local AI assistant on a " + DEVICE_FULL + ".\n"
+                        "You are " + APP_BRAND + ", a concise local AI assistant on a " + DEVICE_FULL + ".\n"
                         + DeviceToolExecutor.SYSTEM_TOOLS_PROMPT));
                 reqTokens.add(Qwen4Tokenizer.IM_END);
                 reqTokens.add(Qwen4Tokenizer.NL);
@@ -1535,13 +1570,17 @@ public class MainActivity extends Activity {
 
             runtime.generateWithImages(new ArrayList<>(reqTokens), imgEmbeds, 512, new Qwen4Runtime.StreamListener() {
                 @Override public void onPrefill(int p, int r, double s) {
-                    runOnUiThread(() -> ab.meta.setText(String.format(Locale.US, "Prefill %.1fs...", s)));
+                    runOnUiThread(() -> {
+                        String m = String.format(Locale.US, "Prefill %.1fs", s);
+                        ab.meta.setText(m);
+                        faceMeta.setText(m);
+                    });
                 }
                 @Override public void onTextUpdate(String t) {
                     runOnUiThread(() -> {
                         ab.body.setText(t);
-                        if (activeTab == TAB_VOICE) voiceTranscript.setText(t);
-                        scrollToBottom();
+                        faceCaption.setText(t);
+                        if (chatLogVisible) scrollToBottom();
                     });
                 }
                 @Override public void onDone(String t, List<Integer> ids, Qwen4Runtime.GenStats st) {
@@ -1562,7 +1601,8 @@ public class MainActivity extends Activity {
                         if (tr.matched) addToolChip(tr);
                         ab.body.setText(reply);
                         ab.meta.setText(meta);
-                        if (activeTab == TAB_VOICE) voiceTranscript.setText(reply);
+                        faceCaption.setText(reply);
+                        faceMeta.setText(meta);
                         finishGenUi();
                         if (tr.imagePrompt != null) runImageGeneration(tr.imagePrompt);
                         else if (!wasCancelled) speakText(reply);
@@ -1572,6 +1612,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         ab.body.setText("Error: " + m);
                         ab.body.setTextColor(QaiTheme.RED);
+                        faceCaption.setText("Error: " + m);
                         finishGenUi();
                     });
                 }
@@ -1582,14 +1623,15 @@ public class MainActivity extends Activity {
     private void runImageGeneration(String prompt) {
         File model = ImageGenRuntime.findInstalledModel(selectedImageModelKey);
         if (model == null) {
-            switchTab(TAB_STUDIO);
+            showImageGenDialog();
             Toast.makeText(this, "Download SDXS-512 or SD-Turbo first", Toast.LENGTH_SHORT).show();
             return;
         }
-        emptyHero.setVisibility(View.GONE);
+        setChatLogVisible(true);
+        faceView.setState(QaiFaceView.STATE_THINKING);
         addBubble("/imagine " + prompt, true);
         chatHistory.add(new ChatExporter.ChatTurn("You", "/imagine " + prompt, null, null));
-        final BubbleViews sb = addBubble("Generating 512×512 image...", false);
+        final BubbleViews sb = addBubble("Generating image...", false);
         sb.meta.setText(model.getName());
 
         imageExecutor.execute(() -> imageRuntime.generate(
@@ -1599,23 +1641,24 @@ public class MainActivity extends Activity {
                     }
                     @Override public void onComplete(File f, double elapsed, int steps, int w, int h) {
                         Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
-                        final String meta = String.format(Locale.US, "%d×%d · %d step%s · %.1fs · %s",
-                                w, h, steps, steps > 1 ? "s" : "", elapsed, f.getParent());
+                        final String meta = String.format(Locale.US, "%dx%d · %d step%s · %.1fs",
+                                w, h, steps, steps > 1 ? "s" : "", elapsed);
                         chatHistory.add(new ChatExporter.ChatTurn("Assistant", prompt, f.getAbsolutePath(), meta));
                         runOnUiThread(() -> {
+                            faceView.setState(QaiFaceView.STATE_IDLE);
                             sb.body.setText(prompt);
                             if (bmp != null) {
                                 ImageView iv = new ImageView(MainActivity.this);
                                 iv.setImageBitmap(bmp);
                                 iv.setAdjustViewBounds(true);
                                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                                LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(264), dp(264));
+                                LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(250), dp(250));
                                 ivLp.topMargin = dp(8);
                                 sb.bubble.addView(iv, 1, ivLp);
 
                                 LinearLayout acts = new LinearLayout(MainActivity.this);
                                 acts.setPadding(0, dp(8), 0, dp(2));
-                                Button dl = QaiTheme.secondaryButton(MainActivity.this, "⬇ Save Copy",
+                                Button dl = QaiTheme.secondaryButton(MainActivity.this, "Save Copy",
                                         QaiTheme.BLUE, QaiTheme.TEXT_PRIMARY);
                                 dl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
                                 dl.setOnClickListener(v -> imageExecutor.execute(() -> {
@@ -1630,16 +1673,7 @@ public class MainActivity extends Activity {
                                                 "Save failed: " + ex.getMessage(), Toast.LENGTH_LONG).show());
                                     }
                                 }));
-                                LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
-                                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                                dlLp.rightMargin = dp(6);
-                                acts.addView(dl, dlLp);
-
-                                Button fld = QaiTheme.secondaryButton(MainActivity.this, "📁 Folder",
-                                        QaiTheme.BORDER, QaiTheme.TEXT_MUTED);
-                                fld.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                                fld.setOnClickListener(v -> switchTab(TAB_STUDIO));
-                                acts.addView(fld);
+                                acts.addView(dl);
                                 sb.bubble.addView(acts, 2);
                             }
                             sb.meta.setText(meta);
@@ -1648,6 +1682,7 @@ public class MainActivity extends Activity {
                     }
                     @Override public void onError(String m) {
                         runOnUiThread(() -> {
+                            faceView.setState(QaiFaceView.STATE_IDLE);
                             sb.body.setText("Image Error: " + m);
                             sb.body.setTextColor(QaiTheme.RED);
                         });
@@ -1656,7 +1691,7 @@ public class MainActivity extends Activity {
     }
 
     private void addToolChip(DeviceToolExecutor.ToolResult r) {
-        TextView chip = QaiTheme.badge(this, "⚡ " + r.toolName + " → " + (r.ok ? "OK" : "Error"),
+        TextView chip = QaiTheme.badge(this, r.toolName + " : " + (r.ok ? "OK" : "Error"),
                 r.ok ? QaiTheme.GREEN : QaiTheme.RED,
                 r.ok ? QaiTheme.GREEN_BG : QaiTheme.RED_BG,
                 r.ok ? QaiTheme.GREEN : QaiTheme.RED);
@@ -1668,11 +1703,10 @@ public class MainActivity extends Activity {
 
     private void finishGenUi() {
         generating = false;
-        btnSend.setText("↑");
-        btnSend.setBackground(QaiTheme.rippleGradient(this, QaiTheme.BLUE, QaiTheme.CYAN, 20));
-        if (voiceOrb != null && !listening) voiceOrb.setState(QaiOrbView.STATE_IDLE);
-        if (voiceStateLabel != null && !listening) voiceStateLabel.setText("Tap orb to speak");
-        scrollToBottom();
+        sendIcon.setIcon(QaiIconView.Icon.SEND);
+        btnSendWrap.setBackground(QaiTheme.rippleGradient(this, QaiTheme.BLUE, QaiTheme.CYAN, 20));
+        if (!listening && !loadingModel) faceView.setState(QaiFaceView.STATE_IDLE);
+        if (chatLogVisible) scrollToBottom();
     }
 
     private void resetConversation() {
@@ -1682,9 +1716,9 @@ public class MainActivity extends Activity {
         chatHistory.clear();
         hasSystemPrompt = false;
         chatContainer.removeAllViews();
-        chatContainer.addView(emptyHero);
-        emptyHero.setVisibility(View.VISIBLE);
-        switchTab(TAB_CHAT);
+        setChatLogVisible(false);
+        faceCaption.setText(runtime.isReady() ? "Tap eyes to speak" : "Ready");
+        faceMeta.setText("");
         refreshAllState();
     }
 
@@ -1698,22 +1732,22 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(isUser ? Gravity.END : Gravity.START);
         LinearLayout.LayoutParams rLp = matchWrap();
-        rLp.bottomMargin = dp(12);
+        rLp.bottomMargin = dp(10);
 
         LinearLayout bubble = new LinearLayout(this);
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setBackground(isUser
                 ? QaiTheme.gradientBox(this, QaiTheme.BLUE_DEEP, QaiTheme.BLUE, 18, QaiTheme.BLUE)
-                : QaiTheme.card(this, QaiTheme.BG_CARD, QaiTheme.BORDER, 18));
+                : QaiTheme.card(this, 0xFF0D1526, QaiTheme.BORDER, 18));
         bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
 
         TextView body = new TextView(this);
         body.setText(text);
         body.setTextColor(isUser ? Color.WHITE : QaiTheme.TEXT_PRIMARY);
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         body.setLineSpacing(dp(3), 1f);
         body.setTextIsSelectable(true);
-        body.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.82f));
+        body.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.80f));
         bubble.addView(body);
 
         TextView meta = new TextView(this);
@@ -1723,10 +1757,8 @@ public class MainActivity extends Activity {
         if (!isUser) bubble.addView(meta);
 
         row.addView(bubble);
-        row.setAlpha(0f);
-        row.animate().alpha(1f).setDuration(180).start();
         chatContainer.addView(row, rLp);
-        scrollToBottom();
+        if (chatLogVisible) scrollToBottom();
 
         BubbleViews bv = new BubbleViews();
         bv.bubble = bubble;
@@ -1735,9 +1767,81 @@ public class MainActivity extends Activity {
         return bv;
     }
 
-    private void updateTtsButton() {
-        btnTtsToggle.setText(ttsAutoSpeak ? "🔊" : "🔇");
-        btnTtsToggle.setTextColor(ttsAutoSpeak ? QaiTheme.CYAN : QaiTheme.TEXT_DIM);
+    /* ==================== WEAR OS INSTALLER ==================== */
+
+    private void showWatchInstallGuide() {
+        try {
+            WearInstaller.saveToDownloads(this);
+        } catch (Exception e) {
+            Toast.makeText(this, "Failed to extract APK: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        String sideloaderPkg = WearInstaller.findInstalledSideloader(this);
+        if (sideloaderPkg != null) {
+            Toast.makeText(this, "Saved to Downloads. Select QAI-WearOS.apk in sideloader.", Toast.LENGTH_LONG).show();
+            WearInstaller.launchSideloader(this, sideloaderPkg);
+            return;
+        }
+
+        if (!apiServer.isRunning()) toggleApiBridge(savedApiPort, savedApiKey);
+        String watchUrl = "http://" + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/wear/QAI-WearOS.apk";
+
+        TextView msg = new TextView(this);
+        msg.setPadding(dp(20), dp(12), dp(20), dp(8));
+        msg.setTextColor(QaiTheme.TEXT_PRIMARY);
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        msg.setLineSpacing(dp(3), 1f);
+        msg.setText("QAI-WearOS.apk is saved to:\n/sdcard/Download/QAI-WearOS.apk\n\n"
+                + "1. Tap Get Wear Installer 2, enable Wireless debugging on your watch, and select QAI-WearOS.apk.\n"
+                + "2. Or download on your watch browser:\n" + watchUrl + "\n"
+                + "3. Or via PC: adb install -r QAI-WearOS.apk");
+        msg.setTextIsSelectable(true);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Install Q AI on Wear OS")
+                .setView(msg)
+                .setNeutralButton("Share APK", (d, w) -> {
+                    try { WearInstaller.shareToWatch(this); } catch (Exception ignored) {}
+                })
+                .setNegativeButton("Copy URL", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI Watch URL", watchUrl));
+                    Toast.makeText(this, "Copied: " + watchUrl, Toast.LENGTH_LONG).show();
+                })
+                .setPositiveButton("Get Wear Installer 2", (d, w) -> WearInstaller.openPlayStoreWearInstaller(this))
+                .show();
+    }
+
+    /* ==================== HELPERS ==================== */
+
+    private FrameLayout makeIconButton(QaiIconView.Icon icon, int tint, int sizeDp, int bgColor) {
+        FrameLayout f = new FrameLayout(this);
+        if (bgColor != 0) f.setBackground(circleBg(bgColor, 0));
+        QaiIconView iv = new QaiIconView(this, icon, tint);
+        f.addView(iv, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        f.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        return f;
+    }
+
+    private GradientDrawable circleBg(int fill, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(fill);
+        if (stroke != 0) d.setStroke(dp(1), stroke);
+        return d;
+    }
+
+    private EditText makeDarkInput(String value, String hint) {
+        EditText et = new EditText(this);
+        et.setText(value);
+        et.setHint(hint);
+        et.setHintTextColor(QaiTheme.TEXT_DIM);
+        et.setTextColor(QaiTheme.TEXT_PRIMARY);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        et.setBackground(QaiTheme.card(this, QaiTheme.BG_ABYSS, QaiTheme.BORDER, 10));
+        et.setPadding(dp(12), dp(8), dp(12), dp(8));
+        return et;
     }
 
     private boolean hasAllFilesAccess() {
@@ -1753,59 +1857,6 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
             }
         }
-    }
-
-    private void showWatchInstallGuide(TextView wDesc) {
-        try {
-            File saved = WearInstaller.saveToDownloads(this);
-            wDesc.setText("✓ Saved to " + saved.getAbsolutePath());
-            wDesc.setTextColor(QaiTheme.GREEN);
-        } catch (Exception e) {
-            Toast.makeText(this, "Failed to extract APK: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            return;
-        }
-
-        String sideloaderPkg = WearInstaller.findInstalledSideloader(this);
-        if (sideloaderPkg != null) {
-            Toast.makeText(this, "APK saved to Downloads — select QAI-WearOS.apk inside sideloader", Toast.LENGTH_LONG).show();
-            WearInstaller.launchSideloader(this, sideloaderPkg);
-            return;
-        }
-
-        if (!apiServer.isRunning()) toggleApiBridge();
-        String watchUrl = "http://" + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort + "/wear/QAI-WearOS.apk";
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(8));
-
-        TextView msg = new TextView(this);
-        msg.setTextColor(QaiTheme.TEXT_PRIMARY);
-        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        msg.setLineSpacing(dp(3), 1f);
-        msg.setText("Android doesn't allow direct silent installs to Wear OS watches.\n\n"
-                + "QAI-WearOS.apk is already saved to:\n"
-                + "/sdcard/Download/QAI-WearOS.apk\n\n"
-                + "Fastest ways to install on your watch:\n"
-                + "1. Tap 'Get Wear Installer 2' below, enable Wireless debugging on your watch, and pick QAI-WearOS.apk.\n"
-                + "2. Or download directly on your watch browser:\n" + watchUrl + "\n"
-                + "3. Or from PC: adb install -r QAI-WearOS.apk");
-        msg.setTextIsSelectable(true);
-        box.addView(msg);
-
-        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Install Q AI on Wear OS Watch")
-                .setView(box)
-                .setNeutralButton("Share APK", (d, w) -> {
-                    try { WearInstaller.shareToWatch(this); } catch (Exception ignored) {}
-                })
-                .setNegativeButton("Copy URL", (d, w) -> {
-                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("QAI Watch URL", watchUrl));
-                    Toast.makeText(this, "Copied: " + watchUrl, Toast.LENGTH_LONG).show();
-                })
-                .setPositiveButton("Get Wear Installer 2", (d, w) -> WearInstaller.openPlayStoreWearInstaller(this))
-                .show();
     }
 
     private void openDefaultAssistantSettings() {

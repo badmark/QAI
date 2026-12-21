@@ -100,7 +100,10 @@ echo "[QPixelAI] Compiling Java UI, Qwen4Tokenizer & Qwen4Runtime..."
 javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$APK_WORK/gen/com/qpixelai/app/R.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiTheme.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiIconView.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiFaceView.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiOrbView.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/BootReceiver.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QPixelEngine.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4Tokenizer.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/Qwen4VisionRuntime.java" \
