@@ -156,6 +156,17 @@ public class MainActivity extends Activity {
     private TextView dlgClusterPeerHdr;
     private LinearLayout dlgClusterPeersList;
     private AlertDialog dlgCluster;
+    private final android.os.Handler clusterRefreshHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable clusterRefreshTask = new Runnable() {
+        @Override
+        public void run() {
+            if (dlgCluster != null && dlgCluster.isShowing()) {
+                if (clusterManager != null) clusterManager.refreshAllPeersAsync();
+                refreshClusterDialogUi();
+                clusterRefreshHandler.postDelayed(this, 5000L);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -1367,6 +1378,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Close", null);
         dlgCluster = builder.create();
         dlgCluster.setOnDismissListener(d -> {
+            clusterRefreshHandler.removeCallbacks(clusterRefreshTask);
             dlgClusterPool = null;
             dlgClusterSpread = null;
             dlgClusterPeerHdr = null;
@@ -1374,6 +1386,8 @@ public class MainActivity extends Activity {
             dlgCluster = null;
         });
         dlgCluster.show();
+        clusterRefreshHandler.removeCallbacks(clusterRefreshTask);
+        clusterRefreshHandler.postDelayed(clusterRefreshTask, 5000L);
 
         /* Keep dialog open when tapping Start Bridge / Refresh so user sees live connection */
         Button neutralBtn = dlgCluster.getButton(AlertDialog.BUTTON_NEUTRAL);
@@ -1396,7 +1410,8 @@ public class MainActivity extends Activity {
 
         double totalRam = Qwen4Runtime.readDeviceRamGb();
         double freeRam = Qwen4Runtime.readAvailableRamGb();
-        int hot = runtime.isReady() ? runtime.getHotExperts() : Qwen4Runtime.computeHotExperts(freeRam);
+        int hot = runtime.isReady() ? runtime.getHotExperts()
+                : Qwen4Runtime.computeHotExperts(freeRam, profile.minHotExperts, profile.maxHotExperts);
         QaiClusterManager.ClusterPlan plan = clusterManager.buildClusterPlan(
                 runtime.isReady(), totalRam, freeRam, hot);
 
@@ -1488,7 +1503,7 @@ public class MainActivity extends Activity {
         container.removeAllViews();
 
         TextView hdr = new TextView(this);
-        hdr.setText("WORKLOAD & MEMORY SPREAD");
+        hdr.setText("WORKLOAD & MEMORY SPREAD (LIVE · 5S)");
         hdr.setTextColor(QaiTheme.TEXT_DIM);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2423,6 +2438,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        clusterRefreshHandler.removeCallbacks(clusterRefreshTask);
         if (speechRecognizer != null) speechRecognizer.destroy();
         if (tts != null) { tts.stop(); tts.shutdown(); }
         if (clusterManager != null) clusterManager.shutdown();
