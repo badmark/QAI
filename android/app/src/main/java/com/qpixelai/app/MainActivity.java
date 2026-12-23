@@ -66,10 +66,11 @@ public class MainActivity extends Activity {
     private static final int REQ_AUDIO_PERM = 2001;
     private static final int REQ_PICK_IMAGE = 2002;
 
-    /* Device identity constants (customized per fork: QAI-P11 vs QAI-S25) */
-    private static final String APP_BRAND    = "QAI-P11";
-    private static final String DEVICE_SHORT = "Pixel 11 Pro · Tensor G6";
-    private static final String DEVICE_FULL  = "Pixel 11 Pro (Tensor G6)";
+    /* Runtime auto-detected device profile (Pixel 11 Pro, Pixel 9 Pro, Galaxy S25, generic ARM64) */
+    private final QaiDeviceProfile profile = QaiDeviceProfile.detect();
+    private final String APP_BRAND    = profile.brand;
+    private final String DEVICE_SHORT = profile.shortName;
+    private final String DEVICE_FULL  = profile.fullName;
 
     private final Qwen4Runtime runtime = new Qwen4Runtime();
     private final ImageGenRuntime imageRuntime = new ImageGenRuntime();

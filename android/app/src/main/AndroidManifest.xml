@@ -42,12 +42,23 @@
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
-        <!-- Google Tensor G6 EdgeTPU / LiteRT NPU runtime (optional fallback to ARMv9 NEON) -->
+        <!-- Google Tensor G4/G6 EdgeTPU / LiteRT NPU runtime (optional fallback to ARM64 NEON) -->
         <uses-native-library
             android:name="libedgetpu_litert.so"
             android:required="false" />
         <uses-native-library
             android:name="libLiteRtRuntimeCApi.so"
+            android:required="false" />
+
+        <!-- Qualcomm Snapdragon 8 Elite Hexagon HTP / QNN NPU libraries (optional fallback to NEON/i8mm) -->
+        <uses-native-library
+            android:name="libQnnHtp.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libQnnSystem.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libcdsprpc.so"
             android:required="false" />
 
         <activity

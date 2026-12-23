@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a signed, installable Pixel 11 Pro APK (arm64-v8a)
-# Bundles:
-#   - lib/arm64-v8a/libqpixel_jni.so  (QPixelAI C11 engine)
-#   - lib/arm64-v8a/libqwen4_nord.so  (Qwen4-35B-A3B resident ARM64 engine, executable without root)
-#   - assets/qwen4_vocab.json.gz      (Real Qwen4 byte-level BPE tokenizer)
+# Build a signed, installable QAI Android APK (arm64-v8a)
+# Supports unified runtime auto-detection (default) or device-specific package targets:
+#   ./scripts/build_apk.sh [universal|p11|p9|s25]
+TARGET="${1:-universal}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_DIR="$ROOT_DIR/build-android-pixel11"
+case "$TARGET" in
+    p11)       APP_PKG="com.qpixelai.app"; ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16";      VER_NAME="2.4.0-p11"; OUT_DIR="$ROOT_DIR/build-android-pixel11"; APK_NAME="QAI-P11-arm64.apk" ;;
+    p9)        APP_PKG="com.qp9ai.app";    ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm"; VER_NAME="2.4.0-p9";  OUT_DIR="$ROOT_DIR/build-android-pixel9";  APK_NAME="QAI-P9-arm64.apk" ;;
+    s25)       APP_PKG="com.qs25ai.app";   ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm"; VER_NAME="2.4.0-s25"; OUT_DIR="$ROOT_DIR/build-android-s25";     APK_NAME="QAI-S25-arm64.apk" ;;
+    universal) APP_PKG="com.qpixelai.app"; ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16";      VER_NAME="2.4.0";     OUT_DIR="$ROOT_DIR/build-android-pixel11"; APK_NAME="QAI-P11-arm64.apk" ;;
+    *) echo "Usage: $0 [universal|p11|p9|s25]"; exit 1 ;;
+esac
 APK_WORK="$OUT_DIR/apk_work"
 SDK_DIR="${ANDROID_HOME:-/opt/android-sdk}"
 NDK_DIR="${ANDROID_NDK_HOME:-/opt/android-ndk}"
 BT_DIR="$(ls -d "$SDK_DIR"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
-ANDROID_JAR="$OUT_DIR/sdk/android.jar"
+ANDROID_JAR="$ROOT_DIR/build-android-pixel11/sdk/android.jar"
 
 if [ ! -f "$ANDROID_JAR" ]; then
     ANDROID_JAR="$(find "$SDK_DIR/platforms" -name android.jar 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -61,9 +66,9 @@ if [ -f "$VOCAB_SRC" ]; then
 fi
 rm -f "$ROOT_DIR/android/app/src/main/assets/tiny_qwen4.qpix"
 
-# 2. Cross-compile libqpixel_jni.so for Pixel 11 Pro (arm64-v8a, ARMv9 NEON DotProd + FP16)
-echo "[QPixelAI] Compiling libqpixel_jni.so (arm64-v8a)..."
-"$CLANG" -std=c11 -O3 -march=armv8.2-a+dotprod+fp16 -fPIC -shared -Wall -Wextra -Werror \
+# 2. Cross-compile libqpixel_jni.so (arm64-v8a)
+echo "[QAI:$TARGET] Compiling libqpixel_jni.so ($ARCH_FLAGS)..."
+"$CLANG" -std=c11 -O3 $ARCH_FLAGS -fPIC -shared -Wall -Wextra -Werror \
     -I"$ROOT_DIR/include" \
     "$ROOT_DIR/android/app/src/main/cpp/qpixel_jni.c" \
     "$ROOT_DIR/src/qpixel_config.c" \
@@ -78,8 +83,16 @@ echo "[QPixelAI] Compiling libqpixel_jni.so (arm64-v8a)..."
     -o "$OUT_DIR/lib/arm64-v8a/libqpixel_jni.so" -lm -ldl -llog
 
 # 3. Compile Android resources with aapt2
-sed 's/<manifest /<manifest package="com.qpixelai.app" /' \
+PKG_PATH="${APP_PKG//./\/}"
+sed "s/<manifest /<manifest package=\"$APP_PKG\" /" \
     "$ROOT_DIR/android/app/src/main/AndroidManifest.xml" > "$APK_WORK/AndroidManifest.xml"
+sed -i 's/android:name="\.MainActivity"/android:name="com.qpixelai.app.MainActivity"/' "$APK_WORK/AndroidManifest.xml"
+sed -i 's/android:name="\.QaiVoiceInteractionService"/android:name="com.qpixelai.app.QaiVoiceInteractionService"/' "$APK_WORK/AndroidManifest.xml"
+sed -i 's/android:name="\.QaiVoiceInteractionSessionService"/android:name="com.qpixelai.app.QaiVoiceInteractionSessionService"/' "$APK_WORK/AndroidManifest.xml"
+sed -i 's/android:name="\.QaiForegroundService"/android:name="com.qpixelai.app.QaiForegroundService"/' "$APK_WORK/AndroidManifest.xml"
+sed -i 's/android:name="\.ApkContentProvider"/android:name="com.qpixelai.app.ApkContentProvider"/' "$APK_WORK/AndroidManifest.xml"
+sed -i 's/android:name="\.BootReceiver"/android:name="com.qpixelai.app.BootReceiver"/' "$APK_WORK/AndroidManifest.xml"
+sed -i "s/com\.qpixelai\.app\.apkprovider/${APP_PKG}.apkprovider/" "$APK_WORK/AndroidManifest.xml"
 
 "$BT_DIR/aapt2" compile --dir "$ROOT_DIR/android/app/src/main/res" -o "$APK_WORK/res.zip"
 "$BT_DIR/aapt2" link \
@@ -87,8 +100,8 @@ sed 's/<manifest /<manifest package="com.qpixelai.app" /' \
     --manifest "$APK_WORK/AndroidManifest.xml" \
     --min-sdk-version 34 \
     --target-sdk-version 35 \
-    --version-code 2 \
-    --version-name 2.0.0 \
+    --version-code 3 \
+    --version-name "$VER_NAME" \
     --java "$APK_WORK/gen" \
     -A "$ROOT_DIR/android/app/src/main/assets" \
     -0 gz -0 apk \
@@ -96,9 +109,10 @@ sed 's/<manifest /<manifest package="com.qpixelai.app" /' \
     "$APK_WORK/res.zip"
 
 # 4. Compile Java sources -> DEX
-echo "[QPixelAI] Compiling Java UI, Qwen4Tokenizer & Qwen4Runtime..."
+echo "[QAI:$TARGET] Compiling Java UI, QaiDeviceProfile, Cluster Manager & Qwen4Runtime..."
 javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
-    "$APK_WORK/gen/com/qpixelai/app/R.java" \
+    "$APK_WORK/gen/$PKG_PATH/R.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiDeviceProfile.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiTheme.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiIconView.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiFaceView.java" \
@@ -134,7 +148,7 @@ SO_LIST="lib/arm64-v8a/libqpixel_jni.so lib/arm64-v8a/libqwen4_nord.so"
 
 # 6. Align & Sign
 ALIGNED_APK="$APK_WORK/aligned.apk"
-FINAL_APK="$OUT_DIR/QAI-P11-arm64.apk"
+FINAL_APK="$OUT_DIR/$APK_NAME"
 "$BT_DIR/zipalign" -f -p 4 "$APK_WORK/unsigned.apk" "$ALIGNED_APK"
 
 KEYSTORE="$OUT_DIR/debug.keystore"
@@ -148,4 +162,4 @@ fi
     --out "$FINAL_APK" "$ALIGNED_APK"
 "$BT_DIR/apksigner" verify "$FINAL_APK"
 
-echo "[QPixelAI] Signed Pixel 11 Pro APK v2.0 ready: $FINAL_APK ($(du -h "$FINAL_APK" | cut -f1))"
+echo "[QAI:$TARGET] Signed APK ready: $FINAL_APK ($(du -h "$FINAL_APK" | cut -f1))"

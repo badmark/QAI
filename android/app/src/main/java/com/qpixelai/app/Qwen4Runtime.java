@@ -133,16 +133,20 @@ public class Qwen4Runtime {
     }
 
     public static int computeHotExperts(double availRamGb) {
+        return computeHotExperts(availRamGb, 48, 96);
+    }
+
+    public static int computeHotExperts(double availRamGb, int minHot, int maxHot) {
         /*
          * Size strictly from MemAvailable (NOT MemTotal) with ~5.8 GB reserved for
          * fixed dense trunk + MTP + Java heap + Android LMKD safety margin so
-         * Android never OOM-kills the app on a 16 GB Pixel 11 Pro.
+         * Android never OOM-kills the app. Bounds come from QaiDeviceProfile.
          */
         double slotGb = (843264.0 * 40.0) / 1e9;
         int hot = (int) Math.floor((availRamGb - 5.8) / slotGb);
         hot = (hot / 8) * 8;
-        if (hot < 48) hot = 48;
-        if (hot > 96) hot = 96;
+        if (hot < minHot) hot = minHot;
+        if (hot > maxHot) hot = maxHot;
         return hot;
     }
 
