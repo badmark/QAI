@@ -1571,22 +1571,77 @@ public class MainActivity extends Activity {
             cIdx++;
         }
 
-        /* Planned C11 pipeline-parallel layer-shard map across online devices */
+        /* Dedicated visual C11 40-Layer Shard Map card inside Device Cluster */
         List<QaiClusterManager.LayerShard> shards = clusterManager.buildLayerShardPlan(40, APP_BRAND);
-        if (shards.size() > 1) {
-            StringBuilder sb = new StringBuilder("C11 40-Layer Shard Map: ");
-            for (int i = 0; i < shards.size(); i++) {
-                QaiClusterManager.LayerShard sh = shards.get(i);
-                if (i > 0) sb.append(" → ");
-                sb.append(sh.label.split(" ")[0]).append(" L").append(sh.layerStart).append("–").append(sh.layerEnd - 1);
-            }
-            TextView shardTv = new TextView(this);
-            shardTv.setText(sb.toString());
-            shardTv.setTextColor(QaiTheme.CYAN);
-            shardTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            shardTv.setPadding(0, dp(6), 0, 0);
-            container.addView(shardTv, matchWrap());
+        LinearLayout shardCard = new LinearLayout(this);
+        shardCard.setOrientation(LinearLayout.VERTICAL);
+        shardCard.setBackground(QaiTheme.card(this, 0xFF070C17, QaiTheme.BORDER_STRONG, 10));
+        shardCard.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams scLp = matchWrap();
+        scLp.topMargin = dp(8);
+
+        TextView shardHdr = new TextView(this);
+        shardHdr.setText("C11 40-LAYER SHARD MAP  (" + shards.size() + " NODE" + (shards.size() == 1 ? "" : "S") + ")");
+        shardHdr.setTextColor(QaiTheme.CYAN);
+        shardHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        shardHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        shardHdr.setLetterSpacing(0.08f);
+        shardHdr.setPadding(0, 0, 0, dp(5));
+        shardCard.addView(shardHdr);
+
+        /* Color-coded proportional layer bar */
+        LinearLayout layerBar = new LinearLayout(this);
+        layerBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(12));
+        lbLp.bottomMargin = dp(6);
+        for (int i = 0; i < shards.size(); i++) {
+            QaiClusterManager.LayerShard sh = shards.get(i);
+            int count = Math.max(1, sh.layerEnd - sh.layerStart);
+            View seg = new View(this);
+            seg.setBackgroundColor(colors[i % colors.length]);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, (float) count);
+            if (i > 0) slp.leftMargin = dp(2);
+            layerBar.addView(seg, slp);
         }
+        shardCard.addView(layerBar, lbLp);
+
+        /* Per-node layer range rows */
+        for (int i = 0; i < shards.size(); i++) {
+            QaiClusterManager.LayerShard sh = shards.get(i);
+            int count = sh.layerEnd - sh.layerStart;
+            int pct = Math.round(100f * count / 40f);
+            LinearLayout sRow = new LinearLayout(this);
+            sRow.setOrientation(LinearLayout.HORIZONTAL);
+            sRow.setGravity(Gravity.CENTER_VERTICAL);
+            sRow.setPadding(0, dp(2), 0, dp(2));
+
+            View dot = new View(this);
+            dot.setBackground(circleBg(colors[i % colors.length], 0));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(6), dp(6));
+            dlp.rightMargin = dp(6);
+            sRow.addView(dot, dlp);
+
+            TextView nameTv = new TextView(this);
+            nameTv.setText(sh.isLocal ? (APP_BRAND + " (Local)") : sh.label);
+            nameTv.setTextColor(QaiTheme.TEXT_PRIMARY);
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            nameTv.setSingleLine(true);
+            sRow.addView(nameTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView rangeTv = new TextView(this);
+            rangeTv.setText(String.format(Locale.US, "L%d–%d  (%d · %d%%)",
+                    sh.layerStart, sh.layerEnd - 1, count, pct));
+            rangeTv.setTextColor(colors[i % colors.length]);
+            rangeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            rangeTv.setTypeface(Typeface.DEFAULT_BOLD);
+            sRow.addView(rangeTv);
+
+            shardCard.addView(sRow, matchWrap());
+        }
+
+        container.addView(shardCard, scLp);
     }
 
     private void addSpreadRow(LinearLayout container, int dotColor, String name,
