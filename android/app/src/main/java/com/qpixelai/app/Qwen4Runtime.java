@@ -23,6 +23,15 @@ import java.util.Map;
 public class Qwen4Runtime {
     public static final String DEFAULT_PACK_DIR = "/sdcard/Download/QPixelAI/qwen4-pack";
 
+    public static final String[] SEARCH_PACK_DIRS = new String[] {
+            "/sdcard/Download/QPixelAI/qwen4-pack",
+            "/sdcard/Download/QAI-S25/qwen4-pack",
+            "/sdcard/Download/QAI-P9/qwen4-pack",
+            "/sdcard/Download/QAI-P11/qwen4-pack",
+            "/sdcard/Download/QAI/qwen4-pack",
+            "/sdcard/Download/qwen4-pack"
+    };
+
     public static final String[] REQUIRED_FILES = new String[] {
             "trunk-slim.gguf",
             "qwen4-experts-nvq2-v3hi.nvq",
@@ -91,6 +100,18 @@ public class Qwen4Runtime {
     private final StringBuilder lastStderr = new StringBuilder();
 
     public static PackStatus inspectPack(String path) {
+        PackStatus primary = inspectSinglePack(path);
+        if (primary.ready) return primary;
+        for (String candidate : SEARCH_PACK_DIRS) {
+            if (candidate.equals(path)) continue;
+            PackStatus ps = inspectSinglePack(candidate);
+            if (ps.ready) return ps;
+            if (ps.foundCount > primary.foundCount) primary = ps;
+        }
+        return primary;
+    }
+
+    private static PackStatus inspectSinglePack(String path) {
         File dir = new File(path);
         int found = 0;
         long bytes = 0;
