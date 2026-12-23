@@ -59,6 +59,13 @@ public final class QaiDeviceProfile {
                         "s25", "QAI-S25", "Galaxy S25 · SD 8 Elite",
                         "Samsung Galaxy S25 (Snapdragon 8 Elite)", "Hexagon HTP / QNN",
                         24, 64, "6,7,0,1,2,3");
+            } else if (device.contains("e1q") || device.contains("e2q") || device.contains("e3q")
+                    || model.contains("sm-s921") || model.contains("sm-s926") || model.contains("sm-s928")
+                    || model.contains("s24")) {
+                cached = new QaiDeviceProfile(
+                        "s24", "QAI-S24", "Galaxy S24 · SD 8 Gen 3",
+                        "Samsung Galaxy S24 (Snapdragon 8 Gen 3)", "Hexagon HTP / QNN",
+                        16, 32, "7,5,6,2,3,4");
             } else {
                 String label = (Build.MODEL != null && !Build.MODEL.trim().isEmpty())
                         ? Build.MODEL.trim() : "Android ARM64";

@@ -3,15 +3,16 @@ set -euo pipefail
 
 # Build a signed, installable QAI Android APK (arm64-v8a)
 # Supports unified runtime auto-detection (default) or device-specific package targets:
-#   ./scripts/build_apk.sh [universal|p11|p9|s25]
+#   ./scripts/build_apk.sh [universal|p11|p9|s25|s24]
 TARGET="${1:-universal}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$TARGET" in
     p11)       APP_PKG="com.qpixelai.app"; ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16";      VER_NAME="2.4.0-p11"; OUT_DIR="$ROOT_DIR/build-android-pixel11"; APK_NAME="QAI-P11-arm64.apk" ;;
     p9)        APP_PKG="com.qp9ai.app";    ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm"; VER_NAME="2.4.0-p9";  OUT_DIR="$ROOT_DIR/build-android-pixel9";  APK_NAME="QAI-P9-arm64.apk" ;;
     s25)       APP_PKG="com.qs25ai.app";   ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm"; VER_NAME="2.4.0-s25"; OUT_DIR="$ROOT_DIR/build-android-s25";     APK_NAME="QAI-S25-arm64.apk" ;;
+    s24)       APP_PKG="com.qs24ai.app";   ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm"; VER_NAME="2.4.0-s24"; OUT_DIR="$ROOT_DIR/build-android-s24";     APK_NAME="QAI-S24-arm64.apk" ;;
     universal) APP_PKG="com.qpixelai.app"; ARCH_FLAGS="-march=armv8.2-a+dotprod+fp16";      VER_NAME="2.4.0";     OUT_DIR="$ROOT_DIR/build-android-pixel11"; APK_NAME="QAI-P11-arm64.apk" ;;
-    *) echo "Usage: $0 [universal|p11|p9|s25]"; exit 1 ;;
+    *) echo "Usage: $0 [universal|p11|p9|s25|s24]"; exit 1 ;;
 esac
 APK_WORK="$OUT_DIR/apk_work"
 SDK_DIR="${ANDROID_HOME:-/opt/android-sdk}"

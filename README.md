@@ -11,6 +11,7 @@
 | **Google Pixel 11 Pro** (`p11`) | Tensor G6 | 16 GB | EdgeTPU / LiteRT + ARMv9 NEON | `48–96` |
 | **Google Pixel 9 Pro** (`p9`) | Tensor G4 | 16 GB | EdgeTPU / LiteRT + NEON/i8mm | `48–96` |
 | **Samsung Galaxy S25** (`s25`) | Snapdragon 8 Elite | 12 GB | Hexagon HTP / QNN + Oryon V2 i8mm | `24–64` |
+| **Samsung Galaxy S24** (`s24`) | Snapdragon 8 Gen 3 | 8 GB | Hexagon HTP / QNN + NEON/i8mm | `16–32` |
 | **Generic ARM64 Android** (`universal`) | ARMv8.2+ / ARMv9 | Auto | Auto-scaled from `MemTotal` | Auto |
 
 > Earlier device-specific repos (`badmark/QAI-P11`, `badmark/QAI-P9`, `badmark/QAI-S25`) are archived and unified here.
@@ -85,4 +86,5 @@ make test
 ./scripts/build_apk.sh            # universal / Pixel 11 Pro (com.qpixelai.app)
 ./scripts/build_apk.sh p9         # Pixel 9 Pro (com.qp9ai.app)
 ./scripts/build_apk.sh s25        # Galaxy S25 (com.qs25ai.app)
+./scripts/build_apk.sh s24        # Galaxy S24 (com.qs24ai.app)
 ```

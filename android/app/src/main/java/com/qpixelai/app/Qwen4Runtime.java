@@ -26,6 +26,7 @@ public class Qwen4Runtime {
     public static final String[] SEARCH_PACK_DIRS = new String[] {
             "/sdcard/Download/QPixelAI/qwen4-pack",
             "/sdcard/Download/QAI-S25/qwen4-pack",
+            "/sdcard/Download/QAI-S24/qwen4-pack",
             "/sdcard/Download/QAI-P9/qwen4-pack",
             "/sdcard/Download/QAI-P11/qwen4-pack",
             "/sdcard/Download/QAI/qwen4-pack",
