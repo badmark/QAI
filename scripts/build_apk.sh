@@ -79,6 +79,7 @@ echo "[QAI:$TARGET] Compiling libqpixel_jni.so ($ARCH_FLAGS)..."
     "$ROOT_DIR/src/qpixel_backend_npu_litert.c" \
     "$ROOT_DIR/src/qpixel_loader.c" \
     "$ROOT_DIR/src/qpixel_model.c" \
+    "$ROOT_DIR/src/qpixel_cluster.c" \
     "$ROOT_DIR/src/qpixel_tokenizer.c" \
     "$ROOT_DIR/src/qpixel_sampler.c" \
     -o "$OUT_DIR/lib/arm64-v8a/libqpixel_jni.so" -lm -ldl -llog

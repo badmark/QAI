@@ -1570,6 +1570,23 @@ public class MainActivity extends Activity {
                     p.tokensGenerated, totalTok, p.tokPerSec);
             cIdx++;
         }
+
+        /* Planned C11 pipeline-parallel layer-shard map across online devices */
+        List<QaiClusterManager.LayerShard> shards = clusterManager.buildLayerShardPlan(40, APP_BRAND);
+        if (shards.size() > 1) {
+            StringBuilder sb = new StringBuilder("C11 40-Layer Shard Map: ");
+            for (int i = 0; i < shards.size(); i++) {
+                QaiClusterManager.LayerShard sh = shards.get(i);
+                if (i > 0) sb.append(" → ");
+                sb.append(sh.label.split(" ")[0]).append(" L").append(sh.layerStart).append("–").append(sh.layerEnd - 1);
+            }
+            TextView shardTv = new TextView(this);
+            shardTv.setText(sb.toString());
+            shardTv.setTextColor(QaiTheme.CYAN);
+            shardTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            shardTv.setPadding(0, dp(6), 0, 0);
+            container.addView(shardTv, matchWrap());
+        }
     }
 
     private void addSpreadRow(LinearLayout container, int dotColor, String name,
@@ -1994,26 +2011,27 @@ public class MainActivity extends Activity {
             return;
         }
 
-        final QaiClusterManager.Peer remotePeer = (pendingImageFile == null && clusterManager != null)
-                ? clusterManager.pickBestRemotePeer(runtime.isReady(), apiServer.getLastTokPerSec(), generating)
-                : null;
+        final QaiClusterManager.RouteDecision route = (pendingImageFile == null && clusterManager != null)
+                ? clusterManager.pickRouteDecision(runtime.isReady(), apiServer.getLastTokPerSec(), generating)
+                : new QaiClusterManager.RouteDecision(null, "Local");
+        final QaiClusterManager.Peer remotePeer = route.peer;
         if (remotePeer != null) {
             generating = true;
             sendIcon.setIcon(QaiIconView.Icon.STOP);
             btnSendWrap.setBackground(circleBg(QaiTheme.RED, 0));
             faceView.setState(QaiFaceView.STATE_THINKING);
             faceCaption.setText("Asking " + remotePeer.deviceName + "...");
-            faceMeta.setText(remotePeer.host + ":" + remotePeer.port);
+            faceMeta.setText(route.reason + " · " + remotePeer.host + ":" + remotePeer.port);
             addBubble(text, true);
             chatHistory.add(new ChatExporter.ChatTurn("You", text, null, null));
-            final BubbleViews rb = addBubble("Routing to cluster peer " + remotePeer.deviceName + "...", false);
+            final BubbleViews rb = addBubble("Routing to " + remotePeer.deviceName + " (" + route.reason + ")...", false);
             final String sysP = "You are " + APP_BRAND + ", a concise local AI assistant on a " + DEVICE_FULL + ".";
             executor.execute(() -> {
                 QaiClusterManager.RemoteReply rr = clusterManager.inferOnPeer(remotePeer, sysP, text, 512);
                 runOnUiThread(() -> {
                     if (rr.ok) {
-                        String meta = String.format(Locale.US, "Cluster: %s · %.1f tok/s · %dms",
-                                rr.deviceName, rr.tokPerSec, rr.rttMs);
+                        String meta = String.format(Locale.US, "Cluster: %s · %s · %.1f tok/s · %dms",
+                                rr.deviceName, route.reason, rr.tokPerSec, rr.rttMs);
                         rb.body.setText(rr.reply);
                         rb.meta.setText(meta);
                         faceCaption.setText(rr.reply);

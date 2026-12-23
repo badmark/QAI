@@ -86,6 +86,34 @@ public class QaiClusterManager {
         public String summary;
     }
 
+    public static class RouteDecision {
+        public final Peer peer;
+        public final String reason;
+
+        public RouteDecision(Peer peer, String reason) {
+            this.peer = peer;
+            this.reason = reason;
+        }
+    }
+
+    public static class LayerShard {
+        public final String label;
+        public final String host;
+        public final int port;
+        public final int layerStart;
+        public final int layerEnd; /* exclusive */
+        public final boolean isLocal;
+
+        public LayerShard(String label, String host, int port, int layerStart, int layerEnd, boolean isLocal) {
+            this.label = label;
+            this.host = host;
+            this.port = port;
+            this.layerStart = layerStart;
+            this.layerEnd = layerEnd;
+            this.isLocal = isLocal;
+        }
+    }
+
     public static class RemoteReply {
         public final boolean ok;
         public final String reply;
@@ -361,26 +389,75 @@ public class QaiClusterManager {
 
     /**
      * Selects a remote peer when cluster spreading/offloading is enabled:
-     *   - If local model is NOT loaded, routes to any online idle peer with model loaded.
-     *   - If local model IS loaded and offload/spread is ON, alternates (round-robin)
-     *     between local and online loaded idle peers so work visibly distributes across the cluster.
+     *   - If local model is NOT loaded or local is busy, routes to the LEAST-USED
+     *     loaded idle peer (never piling every phone onto peer[0] / P11).
+     *   - If local model IS loaded and spread is ON, alternates (round-robin)
+     *     across local + every loaded idle peer.
      */
-    public Peer pickBestRemotePeer(boolean localReady, double localTokPerSec, boolean localBusy) {
-        if (!isOffloadEnabled()) return null;
+    public RouteDecision pickRouteDecision(boolean localReady, double localTokPerSec, boolean localBusy) {
+        if (!isOffloadEnabled()) return new RouteDecision(null, "Local only");
         List<Peer> readyPeers = new ArrayList<>();
         for (Peer p : peers) {
             if (!p.online || !p.modelLoaded || p.busy) continue;
             if (isSelf(p.host, p.port) || (!p.nodeId.isEmpty() && p.nodeId.equals(localNodeId))) continue;
             readyPeers.add(p);
         }
-        if (readyPeers.isEmpty()) return null;
+        if (readyPeers.isEmpty()) return new RouteDecision(null, "No loaded peers");
+
         if (!localReady || localBusy) {
-            return readyPeers.get(0);
+            Peer least = readyPeers.get(0);
+            for (int i = 1; i < readyPeers.size(); i++) {
+                Peer c = readyPeers.get(i);
+                if (c.requestsHandled < least.requestsHandled) {
+                    least = c;
+                }
+            }
+            String reason = !localReady ? "Local unloaded · least-loaded peer" : "Local busy · least-loaded peer";
+            return new RouteDecision(least, reason);
         }
+
         /* Round-robin across local + all loaded remote peers */
         int slot = (rrCounter++) % (1 + readyPeers.size());
-        if (slot == 0) return null; /* run locally this turn */
-        return readyPeers.get(slot - 1);
+        if (slot == 0) return new RouteDecision(null, "Round-robin · local");
+        return new RouteDecision(readyPeers.get(slot - 1), "Round-robin spread");
+    }
+
+    public Peer pickBestRemotePeer(boolean localReady, double localTokPerSec, boolean localBusy) {
+        return pickRouteDecision(localReady, localTokPerSec, localBusy).peer;
+    }
+
+    /**
+     * Computes contiguous C11 pipeline-parallel layer ranges across local + all online peers.
+     * Example (40 layers, 5 phones): [0..8) [8..16) [16..24) [24..32) [32..40).
+     */
+    public List<LayerShard> buildLayerShardPlan(int totalLayers, String localName) {
+        List<LayerShard> plan = new ArrayList<>();
+        if (totalLayers <= 0) return plan;
+
+        List<Peer> onlinePeers = new ArrayList<>();
+        for (Peer p : peers) {
+            if (!p.online) continue;
+            if (isSelf(p.host, p.port) || (!p.nodeId.isEmpty() && p.nodeId.equals(localNodeId))) continue;
+            onlinePeers.add(p);
+        }
+
+        int nodes = 1 + onlinePeers.size();
+        int base = totalLayers / nodes;
+        int rem = totalLayers % nodes;
+        int cursor = 0;
+
+        int localCount = base + (rem > 0 ? 1 : 0);
+        plan.add(new LayerShard(localName, "127.0.0.1", localPort, cursor, cursor + localCount, true));
+        cursor += localCount;
+
+        for (int i = 0; i < onlinePeers.size(); i++) {
+            Peer p = onlinePeers.get(i);
+            int count = base + ((i + 1) < rem ? 1 : 0);
+            if (count <= 0) continue;
+            plan.add(new LayerShard(p.deviceName, p.host, p.port, cursor, cursor + count, false));
+            cursor += count;
+        }
+        return plan;
     }
 
     public RemoteReply inferOnPeer(Peer peer, String systemPrompt, String prompt, int maxTokens) {

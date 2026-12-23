@@ -55,6 +55,26 @@ public class QPixelEngine {
         return nativeGetTelemetry(h);
     }
 
+    public int getNumLayers() {
+        long h = nativeHandle;
+        return (h != 0) ? nativeClusterGetNumLayers(h) : 0;
+    }
+
+    public int serveShardWorker(String bindHost, int port, int layerStart, int layerEnd, int maxConnections) {
+        long h = nativeHandle;
+        if (h == 0) return -1;
+        return nativeClusterServe(h, bindHost, port, layerStart, layerEnd, maxConnections);
+    }
+
+    public String generateSharded(int leaderLayerEnd, String[] hosts, int[] ports,
+                                  int[] layerStarts, int[] layerEnds,
+                                  String prompt, int maxTokens, float temperature) {
+        long h = nativeHandle;
+        if (h == 0) return "[Model not loaded]";
+        return nativeClusterGenerate(h, leaderLayerEnd, hosts, ports, layerStarts, layerEnds,
+                prompt, maxTokens, temperature);
+    }
+
     public static String getPixel11Plan(int profileId) {
         return nativeGetPixel11Plan(profileId);
     }
@@ -64,5 +84,9 @@ public class QPixelEngine {
     private native void nativeCancel(long handle);
     private native String nativeGenerate(long handle, String prompt, int maxTokens, float temperature, TokenCallback callback);
     private native String nativeGetTelemetry(long handle);
+    private native int nativeClusterGetNumLayers(long handle);
+    private native int nativeClusterServe(long handle, String bindHost, int port, int layerStart, int layerEnd, int maxConnections);
+    private native String nativeClusterGenerate(long handle, int leaderLayerEnd, String[] hosts, int[] ports,
+                                                int[] layerStarts, int[] layerEnds, String prompt, int maxTokens, float temperature);
     private static native String nativeGetPixel11Plan(int profileId);
 }
