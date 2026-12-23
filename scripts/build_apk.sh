@@ -115,6 +115,7 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$APK_WORK/classes" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/ApkContentProvider.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/WearInstaller.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/OpenAiServer.java" \
+    "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiClusterManager.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiForegroundService.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceInteractionService.java" \
     "$ROOT_DIR/android/app/src/main/java/com/qpixelai/app/QaiVoiceInteractionSessionService.java" \

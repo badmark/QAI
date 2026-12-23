@@ -49,8 +49,29 @@ public class OpenAiServer {
     private ExecutorService clientPool;
     private Thread acceptThread;
     private volatile boolean running = false;
+    private volatile boolean busy = false;
+    private volatile double lastTokPerSec = 0.0;
+    private volatile int clusterPeerCount = 0;
+    private volatile String clusterRole = "leader";
     private volatile int port = 8080;
     private volatile String apiKey = "";
+
+    public void recordMeasuredTokPerSec(double tps) {
+        if (tps > 0.0) this.lastTokPerSec = tps;
+    }
+
+    public double getLastTokPerSec() {
+        return lastTokPerSec;
+    }
+
+    public boolean isBusy() {
+        return busy;
+    }
+
+    public void setClusterMeta(String role, int peerCount) {
+        this.clusterRole = (role != null && !role.isEmpty()) ? role : "leader";
+        this.clusterPeerCount = Math.max(0, peerCount);
+    }
 
     public OpenAiServer(Context appContext, Qwen4Runtime runtime, ImageGenRuntime imageRuntime, String deviceLabel) {
         this.appContext = appContext;
@@ -191,7 +212,37 @@ public class OpenAiServer {
                 h.put("model_loaded", runtime.isReady());
                 h.put("auth_required", isAuthEnabled());
                 h.put("wear_bridge", true);
+                h.put("cluster_ready", true);
                 sendJson(out, 200, h.toString());
+                return;
+            }
+
+            /* Cluster node telemetry endpoint */
+            if ("GET".equals(method) && "/v1/cluster/status".equals(path)) {
+                JSONObject cs = new JSONObject();
+                cs.put("status", "ok");
+                cs.put("device", deviceLabel);
+                cs.put("model", MODEL_ID);
+                cs.put("model_loaded", runtime.isReady());
+                cs.put("busy", busy);
+                cs.put("cluster_role", clusterRole);
+                cs.put("peer_count", clusterPeerCount);
+                cs.put("hot_experts", runtime.getHotExperts());
+                cs.put("ram_total_gb", Math.round(Qwen4Runtime.readDeviceRamGb() * 10.0) / 10.0);
+                cs.put("ram_free_gb", Math.round(Qwen4Runtime.readAvailableRamGb() * 10.0) / 10.0);
+                cs.put("tok_per_sec", Math.round(lastTokPerSec * 10.0) / 10.0);
+                cs.put("ip", getLocalIpAddress());
+                cs.put("port", port);
+                sendJson(out, 200, cs.toString());
+                return;
+            }
+
+            if ("POST".equals(method) && "/v1/cluster/ping".equals(path)) {
+                JSONObject pg = new JSONObject();
+                pg.put("status", "ok");
+                pg.put("device", deviceLabel);
+                pg.put("ts", System.currentTimeMillis());
+                sendJson(out, 200, pg.toString());
                 return;
             }
 
@@ -238,7 +289,8 @@ public class OpenAiServer {
 
             if ("POST".equals(method) && ("/v1/chat/completions".equals(path) || "/chat/completions".equals(path)
                     || "/v1/images/generations".equals(path) || "/images/generations".equals(path)
-                    || "/v1/wear/query".equals(path))) {
+                    || "/v1/wear/query".equals(path)
+                    || "/v1/cluster/infer".equals(path))) {
                 int contentLen = 0;
                 try {
                     if (headers.containsKey("content-length")) {
@@ -263,6 +315,8 @@ public class OpenAiServer {
                     handleImageGeneration(out, bodyStr);
                 } else if (path.equals("/v1/wear/query")) {
                     handleWearQuery(out, bodyStr);
+                } else if (path.equals("/v1/cluster/infer")) {
+                    handleClusterInfer(out, bodyStr);
                 } else {
                     handleChatCompletions(out, bodyStr);
                 }
@@ -272,6 +326,93 @@ public class OpenAiServer {
             sendJson(out, 404, "{\"error\":{\"message\":" + JSONObject.quote("Not found: " + path) + "}}");
         } catch (Exception ignored) {
         }
+    }
+
+    private void handleClusterInfer(OutputStream out, String bodyStr) throws Exception {
+        if (!runtime.isReady()) {
+            sendJson(out, 503, "{\"error\":\"Model not loaded on " + deviceLabel + "\"}");
+            return;
+        }
+        JSONObject req;
+        try {
+            req = new JSONObject(bodyStr);
+        } catch (Exception e) {
+            sendJson(out, 400, "{\"error\":\"Invalid JSON body\"}");
+            return;
+        }
+        String prompt = req.optString("prompt", "").trim();
+        String sysPrompt = req.optString("system_prompt", "").trim();
+        int maxTokens = req.optInt("max_tokens", 512);
+        if (prompt.isEmpty()) {
+            sendJson(out, 400, "{\"error\":\"'prompt' is required\"}");
+            return;
+        }
+
+        Qwen4Tokenizer tok = runtime.getTokenizer();
+        List<Integer> reqTokens = new ArrayList<>();
+        if (!sysPrompt.isEmpty()) {
+            for (int id : Qwen4Tokenizer.ROLE_SYSTEM) reqTokens.add(id);
+            reqTokens.addAll(tok.encode(sysPrompt));
+            reqTokens.add(Qwen4Tokenizer.IM_END);
+            reqTokens.add(Qwen4Tokenizer.NL);
+        }
+        for (int id : Qwen4Tokenizer.ROLE_USER) reqTokens.add(id);
+        reqTokens.addAll(tok.encode(prompt));
+        reqTokens.add(Qwen4Tokenizer.IM_END);
+        reqTokens.add(Qwen4Tokenizer.NL);
+        for (int id : Qwen4Tokenizer.ROLE_ASSIST) reqTokens.add(id);
+
+        final String[] replyHolder = new String[] { "" };
+        final double[] tpsHolder = new double[] { 0.0 };
+        final int[] genTokHolder = new int[] { 0 };
+        final double[] decSecHolder = new double[] { 0.0 };
+        final String[] errHolder = new String[] { null };
+        final Object doneLock = new Object();
+        final boolean[] finished = new boolean[] { false };
+
+        busy = true;
+        try {
+            runtime.generate(reqTokens, maxTokens, new Qwen4Runtime.StreamListener() {
+                @Override public void onPrefill(int p, int r, double s) {}
+                @Override public void onTextUpdate(String t) {}
+                @Override public void onDone(String t, List<Integer> ids, Qwen4Runtime.GenStats st) {
+                    synchronized (doneLock) {
+                        replyHolder[0] = t;
+                        tpsHolder[0] = st.tokPerSec();
+                        genTokHolder[0] = st.generatedTokens;
+                        decSecHolder[0] = st.decodeSec;
+                        finished[0] = true;
+                        doneLock.notifyAll();
+                    }
+                }
+                @Override public void onError(String m) {
+                    synchronized (doneLock) {
+                        errHolder[0] = m;
+                        finished[0] = true;
+                        doneLock.notifyAll();
+                    }
+                }
+            });
+            synchronized (doneLock) {
+                while (!finished[0]) doneLock.wait(500);
+            }
+        } finally {
+            busy = false;
+        }
+
+        if (tpsHolder[0] > 0.0) lastTokPerSec = tpsHolder[0];
+        if (errHolder[0] != null) {
+            sendJson(out, 500, "{\"error\":" + JSONObject.quote(errHolder[0]) + "}");
+            return;
+        }
+
+        JSONObject resp = new JSONObject();
+        resp.put("reply", replyHolder[0]);
+        resp.put("device", deviceLabel);
+        resp.put("tok_per_sec", Math.round(tpsHolder[0] * 10.0) / 10.0);
+        resp.put("generated_tokens", genTokHolder[0]);
+        resp.put("decode_sec", Math.round(decSecHolder[0] * 100.0) / 100.0);
+        sendJson(out, 200, resp.toString());
     }
 
     private void handleWearApkDownload(OutputStream out) throws Exception {
